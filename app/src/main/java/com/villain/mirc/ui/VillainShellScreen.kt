@@ -1,5 +1,6 @@
 package com.villain.mirc.ui
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -16,13 +17,16 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryChargingFull
@@ -32,6 +36,8 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,6 +46,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
@@ -69,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.window.core.layout.WindowWidthSizeClass
+import com.villain.mirc.BuildConfig
 import com.villain.mirc.ImportUiState
 import com.villain.mirc.R
 import com.villain.mirc.core.irc.dcc.DccTransferItem
@@ -97,6 +105,8 @@ import com.villain.mirc.feature.chat.NickActionPayload
 import com.villain.mirc.feature.chat.NickActionSheet
 import com.villain.mirc.feature.chat.ScriptManagerSheet
 import com.villain.mirc.feature.defense.DefenseRadarScreen
+import com.villain.mirc.update.GitHubReleaseParser
+import com.villain.mirc.update.UpdateState
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -155,6 +165,11 @@ fun VillainShellScreen(
     onSaveMslScriptSource: (scriptId: String, newSource: String) -> Unit,
     onDeleteMslScript: (scriptId: String) -> Unit,
     onClearMslConsole: () -> Unit,
+    updateState: UpdateState,
+    showStartupUpdatePopup: Boolean,
+    onDownloadUpdate: (UpdateState.UpdateAvailable) -> Unit,
+    onInstallUpdate: (Uri) -> Unit,
+    onDismissUpdatePopup: (dismissTag: String?) -> Unit,
 ) {
     val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
     val isCompact = windowSizeClass.windowWidthSizeClass == WindowWidthSizeClass.COMPACT
@@ -262,6 +277,7 @@ fun VillainShellScreen(
             mslScriptCount = mslScripts.size,
             mslActiveScriptCount = mslScripts.count { it.enabled },
             importState = importState,
+            updateState = updateState,
             callbacks = wiredCallbacks,
             onClose = { showSettings = false },
         )
@@ -638,6 +654,176 @@ fun VillainShellScreen(
             onDismiss = { showScriptManager = false },
         )
     }
+
+    if (showStartupUpdatePopup) {
+        StartupUpdateAvailableDialog(
+            updateState = updateState,
+            onDownload = onDownloadUpdate,
+            onInstall = onInstallUpdate,
+            onLater = { tag -> onDismissUpdatePopup(tag) },
+        )
+    }
+}
+
+@Composable
+private fun StartupUpdateAvailableDialog(
+    updateState: UpdateState,
+    onDownload: (UpdateState.UpdateAvailable) -> Unit,
+    onInstall: (Uri) -> Unit,
+    onLater: (dismissTag: String?) -> Unit,
+) {
+    val activeTag = (updateState as? UpdateState.UpdateAvailable)?.tagName
+    val isDownloading = updateState is UpdateState.Downloading
+
+    AlertDialog(
+        onDismissRequest = {
+            if (!isDownloading) onLater(null)
+        },
+        icon = {
+            Icon(
+                imageVector = Icons.Default.SystemUpdate,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        },
+        title = {
+            val titleText = when (updateState) {
+                is UpdateState.UpdateAvailable -> "Update Available"
+                is UpdateState.Downloading -> "Downloading Update..."
+                is UpdateState.ReadyToInstall -> "Ready to Install"
+                is UpdateState.Error -> "Update Failed"
+                else -> "ViLLaiN Irc Update"
+            }
+            Text(titleText, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (updateState) {
+                    is UpdateState.UpdateAvailable -> {
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME} → v${updateState.latestVersion}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        val sizeText = GitHubReleaseParser.formatByteSize(updateState.apkSizeBytes)
+                        val assetText = if (updateState.apkFileName.isNotBlank()) {
+                            "${updateState.apkFileName} • $sizeText"
+                        } else {
+                            "APK size: $sizeText"
+                        }
+                        Text(
+                            text = assetText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val notes = updateState.releaseNotes.ifBlank {
+                            "New improvements and bug fixes for ViLLaiN Irc Android."
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 200.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(10.dp),
+                            ) {
+                                Text(
+                                    text = notes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+
+                    is UpdateState.Downloading -> {
+                        Text(
+                            text = "Downloading ViLLaiN Irc v${updateState.latestVersion}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (updateState.totalBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = { (updateState.progressPercent / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        val downloadedLabel = GitHubReleaseParser.formatByteSize(updateState.downloadedBytes)
+                        val totalLabel = if (updateState.totalBytes > 0L) {
+                            " / ${GitHubReleaseParser.formatByteSize(updateState.totalBytes)}"
+                        } else {
+                            ""
+                        }
+                        Text(
+                            text = "${updateState.progressPercent}% ($downloadedLabel$totalLabel)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    is UpdateState.ReadyToInstall -> {
+                        Text(
+                            text = "ViLLaiN Irc v${updateState.latestVersion} is ready to install.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = "Tap Install Now to launch the Android Package Installer.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    is UpdateState.Error -> {
+                        Text(
+                            text = updateState.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+
+                    else -> Unit
+                }
+            }
+        },
+        confirmButton = {
+            when (updateState) {
+                is UpdateState.UpdateAvailable -> {
+                    Button(onClick = { onDownload(updateState) }) {
+                        Text("Update Now")
+                    }
+                }
+                is UpdateState.Downloading -> {
+                    Button(onClick = {}, enabled = false) {
+                        Text("${updateState.progressPercent}%")
+                    }
+                }
+                is UpdateState.ReadyToInstall -> {
+                    Button(onClick = { onInstall(updateState.apkUri) }) {
+                        Text("Install Now")
+                    }
+                }
+                else -> {
+                    Button(onClick = { onLater(null) }) {
+                        Text("Close")
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            if (!isDownloading) {
+                TextButton(onClick = { onLater(activeTag) }) {
+                    Text(if (updateState is UpdateState.UpdateAvailable) "Later" else "Dismiss")
+                }
+            }
+        },
+    )
 }
 
 @Composable

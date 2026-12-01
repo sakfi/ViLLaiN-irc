@@ -59,6 +59,8 @@ import com.villain.mirc.feature.chat.NickActionPayload
 import com.villain.mirc.feature.chat.ScriptMenuUiItem
 import com.villain.mirc.service.IrcConnectionService
 import com.villain.mirc.service.MediaStoreDccStorage
+import com.villain.mirc.update.GitHubUpdateManager
+import com.villain.mirc.update.UpdateState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -106,6 +108,7 @@ class MainViewModel @Inject constructor(
     private val mediaStoreDccStorage: MediaStoreDccStorage,
     private val mslScriptRepository: MslScriptRepository,
     private val mslScriptEngine: MslScriptEngine,
+    private val gitHubUpdateManager: GitHubUpdateManager,
 ) : ViewModel() {
 
     private val localMsgId = AtomicLong(System.currentTimeMillis() * 1000L)
@@ -209,6 +212,11 @@ class MainViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val updateState: StateFlow<UpdateState> = gitHubUpdateManager.state
+
+    private val _showStartupUpdatePopup = MutableStateFlow(false)
+    val showStartupUpdatePopup: StateFlow<Boolean> = _showStartupUpdatePopup.asStateFlow()
+
     init {
         batchedMessageLogger.start(viewModelScope)
         initializeMslEngine()
@@ -219,6 +227,7 @@ class MainViewModel @Inject constructor(
         syncPreferencesToDefenseEngine()
         refreshVaultEntries()
         maybeAutoConnectOnStartup()
+        checkForUpdatesOnStartup()
     }
 
     private fun initializeMslEngine() {
@@ -1637,6 +1646,54 @@ class MainViewModel @Inject constructor(
     fun dismissBatteryPrompt() {
         viewModelScope.launch { appPreferences.setBatteryPromptDismissed(true) }
     }
+
+    // --- GitHub Releases Auto-Updater ---
+    private fun checkForUpdatesOnStartup() {
+        viewModelScope.launch {
+            delay(2_500L)
+            val currentState = updateState.value
+            if (currentState is UpdateState.Checking || currentState is UpdateState.Downloading) {
+                return@launch
+            }
+            val result = gitHubUpdateManager.checkForUpdate(silent = true)
+            if (result is UpdateState.UpdateAvailable) {
+                val dismissedTag = appPreferences.preferencesFlow.first().dismissedUpdateTag
+                if (!result.tagName.equals(dismissedTag, ignoreCase = true)) {
+                    _showStartupUpdatePopup.value = true
+                }
+            }
+        }
+    }
+
+    fun checkForUpdatesManual() {
+        val currentState = updateState.value
+        if (currentState is UpdateState.Checking || currentState is UpdateState.Downloading) return
+        viewModelScope.launch {
+            gitHubUpdateManager.checkForUpdate(silent = false)
+        }
+    }
+
+    fun downloadUpdate(update: UpdateState.UpdateAvailable) {
+        if (updateState.value is UpdateState.Downloading) return
+        viewModelScope.launch {
+            gitHubUpdateManager.downloadUpdate(update)
+        }
+    }
+
+    fun dismissStartupUpdatePopup(dismissTag: String?) {
+        _showStartupUpdatePopup.value = false
+        if (!dismissTag.isNullOrBlank()) {
+            viewModelScope.launch {
+                appPreferences.setDismissedUpdateTag(dismissTag)
+            }
+        }
+    }
+
+    fun canRequestPackageInstalls(): Boolean = gitHubUpdateManager.canRequestPackageInstalls()
+
+    fun createUnknownSourcesSettingsIntent() = gitHubUpdateManager.createUnknownSourcesSettingsIntent()
+
+    fun createInstallApkIntent(apkUri: Uri) = gitHubUpdateManager.createInstallApkIntent(apkUri)
 
     fun connectServer(serverId: Long) {
         _selectedServerId.value = serverId

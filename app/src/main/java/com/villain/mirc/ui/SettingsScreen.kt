@@ -1,5 +1,6 @@
 package com.villain.mirc.ui
 
+import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Wifi
@@ -57,6 +59,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -100,6 +103,8 @@ import com.villain.mirc.core.storage.prefs.AppThemeMode
 import com.villain.mirc.core.storage.prefs.ChatFontFamily
 import com.villain.mirc.core.storage.prefs.UserPreferencesSnapshot
 import com.villain.mirc.feature.chat.ChatTextHelpers
+import com.villain.mirc.update.GitHubReleaseParser
+import com.villain.mirc.update.UpdateState
 import kotlin.math.roundToInt
 
 data class SettingsCallbacks(
@@ -186,6 +191,9 @@ data class SettingsCallbacks(
     val onOpenScriptManager: () -> Unit,
     val onOpenDefenseRadar: () -> Unit,
     val onOpenDccTransfers: () -> Unit,
+    val onCheckForUpdates: () -> Unit,
+    val onDownloadUpdate: (UpdateState.UpdateAvailable) -> Unit,
+    val onInstallUpdate: (Uri) -> Unit,
 )
 
 private val TIMESTAMP_FORMATS = listOf("[HH:mm]", "[HH:mm:ss]", "[hh:mm a]", "HH:mm")
@@ -249,6 +257,7 @@ fun SettingsScreen(
     mslScriptCount: Int,
     mslActiveScriptCount: Int,
     importState: ImportUiState,
+    updateState: UpdateState,
     callbacks: SettingsCallbacks,
     onClose: () -> Unit,
 ) {
@@ -1397,6 +1406,154 @@ fun SettingsScreen(
                             expanded = isSectionExpanded("about"),
                             onToggle = { toggleSection("about") },
                         ) {
+                            // In-App GitHub Releases Auto-Updater controls
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.small)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.SystemUpdate,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "GitHub Releases Auto-Updater",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+
+                                val statusText = when (val st = updateState) {
+                                    UpdateState.Idle -> "Installed: v${BuildConfig.VERSION_NAME} • Check GitHub for new releases"
+                                    UpdateState.Checking -> "Checking GitHub..."
+                                    is UpdateState.UpToDate -> "You're on the latest version (v${st.currentVersion})"
+                                    is UpdateState.UpdateAvailable -> {
+                                        val sizeLabel = GitHubReleaseParser.formatByteSize(st.apkSizeBytes)
+                                        "Update available: v${st.latestVersion} ($sizeLabel)"
+                                    }
+                                    is UpdateState.Downloading -> {
+                                        val downloadedLabel = GitHubReleaseParser.formatByteSize(st.downloadedBytes)
+                                        val totalLabel = if (st.totalBytes > 0L) {
+                                            " / ${GitHubReleaseParser.formatByteSize(st.totalBytes)}"
+                                        } else {
+                                            ""
+                                        }
+                                        "Downloading v${st.latestVersion}... ${st.progressPercent}% ($downloadedLabel$totalLabel)"
+                                    }
+                                    is UpdateState.ReadyToInstall -> "v${st.latestVersion} downloaded and ready to install"
+                                    is UpdateState.Error -> "Update check failed: ${st.message}"
+                                }
+
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = when (updateState) {
+                                        is UpdateState.UpdateAvailable, is UpdateState.ReadyToInstall -> MaterialTheme.colorScheme.primary
+                                        is UpdateState.Error -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+
+                                when (val st = updateState) {
+                                    UpdateState.Checking -> {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                    is UpdateState.Downloading -> {
+                                        if (st.totalBytes > 0L) {
+                                            LinearProgressIndicator(
+                                                progress = { (st.progressPercent / 100f).coerceIn(0f, 1f) },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        } else {
+                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        }
+                                    }
+                                    is UpdateState.UpdateAvailable -> {
+                                        if (st.releaseNotes.isNotBlank()) {
+                                            Text(
+                                                text = st.releaseNotes,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 4,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+
+                                when (val st = updateState) {
+                                    is UpdateState.UpdateAvailable -> {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Button(
+                                                onClick = { callbacks.onDownloadUpdate(st) },
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text("Update to v${st.latestVersion}")
+                                            }
+                                            OutlinedButton(onClick = callbacks.onCheckForUpdates) {
+                                                Text("Recheck")
+                                            }
+                                        }
+                                    }
+                                    is UpdateState.ReadyToInstall -> {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Button(
+                                                onClick = { callbacks.onInstallUpdate(st.apkUri) },
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text("Install v${st.latestVersion}")
+                                            }
+                                            OutlinedButton(onClick = callbacks.onCheckForUpdates) {
+                                                Text("Recheck")
+                                            }
+                                        }
+                                    }
+                                    UpdateState.Checking -> {
+                                        Button(
+                                            onClick = {},
+                                            enabled = false,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text("Checking GitHub...")
+                                        }
+                                    }
+                                    is UpdateState.Downloading -> {
+                                        Button(
+                                            onClick = {},
+                                            enabled = false,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text("Downloading... ${st.progressPercent}%")
+                                        }
+                                    }
+                                    else -> {
+                                        Button(
+                                            onClick = callbacks.onCheckForUpdates,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text("Check for Updates")
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                             SettingClickableRow(
                                 title = "Export Today's Logs (SAF)",
                                 description = "Write daily UTF-8 .log files to a chosen folder",

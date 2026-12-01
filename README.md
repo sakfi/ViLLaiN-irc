@@ -65,6 +65,7 @@ ViLLaiN-irc/
 ## Build & Installation
 
 ### Prerequisites
+
 - **JDK 17** (or JDK 21)
 - **Android SDK** with Platform **37** (`android-37.0`) and Build-Tools **37.0.0**
 

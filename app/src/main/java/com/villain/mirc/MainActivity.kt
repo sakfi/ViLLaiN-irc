@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -29,6 +30,7 @@ import com.villain.mirc.core.storage.prefs.AppThemeMode
 import com.villain.mirc.ui.SettingsCallbacks
 import com.villain.mirc.ui.VillainShellScreen
 import com.villain.mirc.ui.theme.VillainMircTheme
+import com.villain.mirc.update.UpdateState
 import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
@@ -62,6 +64,8 @@ class MainActivity : ComponentActivity() {
             val exportStatus by viewModel.exportStatus.collectAsStateWithLifecycle()
             val mslScripts by viewModel.mslScripts.collectAsStateWithLifecycle()
             val mslConsoleLogs by viewModel.mslConsoleLogs.collectAsStateWithLifecycle()
+            val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+            val showStartupUpdatePopup by viewModel.showStartupUpdatePopup.collectAsStateWithLifecycle()
 
             LaunchedEffect(prefs.themeMode) {
                 val isLight = prefs.themeMode == AppThemeMode.MIRC_CLASSIC
@@ -108,8 +112,36 @@ class MainActivity : ComponentActivity() {
             var batteryOptimizationIgnored by remember {
                 mutableStateOf(viewModel.isBatteryOptimizationIgnored())
             }
+            var pendingInstallApkUri by remember { mutableStateOf<Uri?>(null) }
+            var lastAutoInstalledApkUri by remember { mutableStateOf<Uri?>(null) }
+
+            val launchApkInstaller: (Uri) -> Unit = remember(viewModel) {
+                { apkUri ->
+                    if (viewModel.canRequestPackageInstalls()) {
+                        pendingInstallApkUri = null
+                        runCatching { startActivity(viewModel.createInstallApkIntent(apkUri)) }
+                    } else {
+                        pendingInstallApkUri = apkUri
+                        runCatching { startActivity(viewModel.createUnknownSourcesSettingsIntent()) }
+                    }
+                }
+            }
+
+            LaunchedEffect(updateState) {
+                val ready = updateState as? UpdateState.ReadyToInstall
+                if (ready != null && ready.apkUri != lastAutoInstalledApkUri) {
+                    lastAutoInstalledApkUri = ready.apkUri
+                    launchApkInstaller(ready.apkUri)
+                }
+            }
+
             LifecycleResumeEffect(Unit) {
                 batteryOptimizationIgnored = viewModel.isBatteryOptimizationIgnored()
+                val pendingUri = pendingInstallApkUri
+                if (pendingUri != null && viewModel.canRequestPackageInstalls()) {
+                    pendingInstallApkUri = null
+                    runCatching { startActivity(viewModel.createInstallApkIntent(pendingUri)) }
+                }
                 onPauseOrDispose { }
             }
 
@@ -248,6 +280,9 @@ class MainActivity : ComponentActivity() {
                     onOpenScriptManager = {},
                     onOpenDefenseRadar = {},
                     onOpenDccTransfers = {},
+                    onCheckForUpdates = viewModel::checkForUpdatesManual,
+                    onDownloadUpdate = viewModel::downloadUpdate,
+                    onInstallUpdate = launchApkInstaller,
                 )
             }
 
@@ -315,6 +350,11 @@ class MainActivity : ComponentActivity() {
                     onSaveMslScriptSource = viewModel::saveMslScriptSource,
                     onDeleteMslScript = viewModel::deleteMslScript,
                     onClearMslConsole = viewModel::clearMslConsole,
+                    updateState = updateState,
+                    showStartupUpdatePopup = showStartupUpdatePopup,
+                    onDownloadUpdate = viewModel::downloadUpdate,
+                    onInstallUpdate = launchApkInstaller,
+                    onDismissUpdatePopup = viewModel::dismissStartupUpdatePopup,
                 )
             }
         }
