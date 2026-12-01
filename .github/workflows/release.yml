@@ -1,12 +1,15 @@
 name: Build & Release APK
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.0.1)'
+        description: 'Release tag name (e.g. v1.0.2)'
         required: true
-        default: 'v1.0.1'
+        default: 'v1.0.2'
         type: string
 
 permissions:
@@ -20,6 +23,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -32,6 +37,27 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"
+
+      - name: Resolve tag version and versionCode
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          TAG_VERSION="${TAG#v}"
+          BASE_VER="${TAG_VERSION%%-*}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE_VER"
+          if [[ "$MAJOR" =~ ^[0-9]+$ ]] && [[ "$MINOR" =~ ^[0-9]+$ ]] && [[ "$PATCH" =~ ^[0-9]+$ ]]; then
+            VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          else
+            VERSION_CODE=$(git rev-list --count HEAD)
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${TAG_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: tag=${TAG}, versionName=${TAG_VERSION}, versionCode=${VERSION_CODE}"
 
       - name: Decode release signing keystore
         env:
@@ -55,11 +81,13 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
+          TAG_VERSION: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: ./gradlew testDebugUnitTest assembleRelease -PversionName="$TAG_VERSION" -PversionCode="$VERSION_CODE" --no-daemon
 
       - name: Package & verify signed Release APK
         env:
-          TAG: ${{ github.event.inputs.tag }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_SRC" ]; then
@@ -75,7 +103,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.tag }}
-          name: ViLLaiN Irc ${{ github.event.inputs.tag }}
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ViLLaiN Irc ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
-          files: release-artifacts/ViLLaiN-Irc-${{ github.event.inputs.tag }}-release.apk
+          files: release-artifacts/ViLLaiN-Irc-${{ steps.meta.outputs.tag }}-release.apk

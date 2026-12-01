@@ -28,6 +28,13 @@ val hasReleaseSigning = releaseKeystoreFile != null &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
 
+val resolvedVersionName: String = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() }
+    ?: System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
+    ?: "1.0.2"
+val resolvedVersionCode: Int = (project.findProperty("versionCode") as String?)?.toIntOrNull()
+    ?: System.getenv("VERSION_CODE")?.toIntOrNull()
+    ?: 2
+
 android {
     namespace = "com.villain.mirc"
     compileSdk = 37
@@ -36,8 +43,8 @@ android {
         applicationId = "com.villain.mirc"
         minSdk = 27
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
