@@ -1,0 +1,650 @@
+package com.villain.mirc.core.irc.client
+
+import android.util.Base64
+import com.villain.mirc.core.irc.IrcEvent
+import com.villain.mirc.core.irc.IrcEventBus
+import com.villain.mirc.core.irc.protocol.IrcCommandBuilder
+import com.villain.mirc.core.irc.protocol.IrcMessageParser
+import com.villain.mirc.core.irc.protocol.ParsedIrcMessage
+import com.villain.mirc.core.irc.protocol.TokenBucketFloodPacer
+import com.villain.mirc.core.irc.state.BanEntry
+import com.villain.mirc.core.irc.state.ConnectionStatus
+import com.villain.mirc.core.irc.state.IrcStateTracker
+import io.ktor.network.selector.SelectorManager
+import io.ktor.network.sockets.Socket
+import io.ktor.network.sockets.aSocket
+import io.ktor.network.sockets.openReadChannel
+import io.ktor.network.sockets.openWriteChannel
+import io.ktor.network.tls.tls
+import io.ktor.utils.io.ByteWriteChannel
+import io.ktor.utils.io.readUTF8Line
+import io.ktor.utils.io.writeStringUtf8
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
+
+data class IrcServerConfig(
+    val serverId: Long,
+    val name: String,
+    val network: String,
+    val host: String,
+    val port: Int,
+    val useTls: Boolean,
+    val nick: String,
+    val altNick: String,
+    val ident: String,
+    val realName: String,
+    val autoJoinChannels: List<String> = emptyList(),
+    val autoReconnect: Boolean = true,
+    val reconnectInitialDelayMs: Long = 2_000L,
+    val lagPingIntervalMs: Long = 30_000L,
+    val autoRejoinOnKick: Boolean = false,
+    val ctcpVersionReply: String = "ViLLaiN mIRC Android",
+    val quitMessage: String = "ViLLaiN mIRC Android",
+)
+
+/**
+ * Abstraction over Android Keystore [CredentialVault] so :core:irc stays decoupled from Android Context.
+ */
+interface IrcCredentialsProvider {
+    fun getSaslCredentials(network: String): Pair<String, String>?
+    fun getNickServPassword(network: String, nick: String): String?
+}
+
+/**
+ * Pure-Kotlin Ktor TCP/TLS IRC client supporting:
+ * - IRCv3 CAP LS 302 negotiation + SASL PLAIN
+ * - Keystore-backed Auto-ID on 001 welcome & NickServ NOTICE prompts
+ * - 60-second PING/PONG lag watchdog
+ * - Exponential backoff reconnect (2s -> 4s -> 8s -> 16s -> 30s)
+ * - Automatic IAL (/WHO) and IBL (/MODE +b) sync on channel join
+ */
+class IrcConnectionClient(
+    private val config: IrcServerConfig,
+    private val eventBus: IrcEventBus,
+    private val stateTracker: IrcStateTracker,
+    private val credentialsProvider: IrcCredentialsProvider,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    companion object {
+        private const val CONNECT_TIMEOUT_MS = 15_000L
+        private const val LAG_TIMEOUT_MS = 60_000L
+        private const val MAX_BACKOFF_MS = 30_000L
+
+        private val DESIRED_CAPS = setOf(
+            "sasl",
+            "multi-prefix",
+            "extended-join",
+            "away-notify",
+            "account-notify",
+            "server-time",
+            "message-tags",
+        )
+    }
+
+    private val pacer = TokenBucketFloodPacer()
+    private val writeMutex = Mutex()
+    private var connectionJob: Job? = null
+    private var activeSocket: Socket? = null
+    private var writeChannel: ByteWriteChannel? = null
+    private var currentNick: String = config.nick
+    private var nickAttempt: Int = 0
+    private var manualDisconnect: Boolean = false
+    private var autoIdSent: Boolean = false
+    private val lastActivityMs = AtomicLong(0L)
+    private val lastPingSentMs = AtomicLong(0L)
+
+    fun connect(scope: CoroutineScope) {
+        if (connectionJob?.isActive == true) return
+        manualDisconnect = false
+        connectionJob = scope.launch(ioDispatcher) {
+            val initialBackoff = config.reconnectInitialDelayMs.coerceIn(1_000L, MAX_BACKOFF_MS)
+            var backoffMs = initialBackoff
+            while (isActive && !manualDisconnect) {
+                try {
+                    runSingleSession(this)
+                    backoffMs = initialBackoff
+                    if (!config.autoReconnect) break
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    val willRetry = !manualDisconnect && config.autoReconnect
+                    stateTracker.updateStatus(config.serverId, ConnectionStatus.DISCONNECTED)
+                    eventBus.emit(
+                        IrcEvent.Disconnected(
+                            serverId = config.serverId,
+                            reason = e.message ?: e::class.java.simpleName,
+                            willReconnect = willRetry,
+                        )
+                    )
+                    if (willRetry) {
+                        delay(backoffMs)
+                        backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
+                    } else {
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun disconnect(reason: String = config.quitMessage) {
+        manualDisconnect = true
+        val effectiveReason = reason.ifBlank { config.quitMessage }
+        runCatching { sendRaw(IrcCommandBuilder.quit(effectiveReason), priority = true) }
+        closeActiveSocket()
+        connectionJob?.cancel()
+        connectionJob = null
+        stateTracker.updateStatus(config.serverId, ConnectionStatus.DISCONNECTED)
+        eventBus.emit(IrcEvent.Disconnected(config.serverId, effectiveReason, willReconnect = false))
+    }
+
+    /**
+     * Triggered by ConnectivityManager on Wi-Fi <-> 5G handoff for immediate socket recovery.
+     */
+    fun forceReconnectNow() {
+        if (manualDisconnect) return
+        closeActiveSocket()
+    }
+
+    suspend fun sendRaw(line: String, priority: Boolean = false) {
+        pacer.acquire(priority)
+        writeMutex.withLock {
+            val ch = writeChannel ?: return
+            val sanitized = line.replace("\r", "").replace("\n", "")
+            ch.writeStringUtf8("$sanitized\r\n")
+            ch.flush()
+            eventBus.emit(IrcEvent.RawLine(config.serverId, IrcEvent.RawLine.Direction.OUT, sanitized))
+        }
+    }
+
+    private suspend fun runSingleSession(parentScope: CoroutineScope) {
+        currentNick = config.nick
+        nickAttempt = 0
+        autoIdSent = false
+
+        stateTracker.updateStatus(
+            serverId = config.serverId,
+            status = ConnectionStatus.CONNECTING,
+            networkName = config.network,
+            nick = currentNick,
+        )
+        eventBus.emit(IrcEvent.Connecting(config.serverId, config.host, config.port, config.useTls))
+
+        SelectorManager(ioDispatcher).use { selector ->
+            val socket = withTimeoutOrNull(CONNECT_TIMEOUT_MS) {
+                val rawSocket = aSocket(selector).tcp().connect(config.host, config.port) {
+                    keepAlive = true
+                }
+                if (config.useTls) {
+                    rawSocket.tls(coroutineContext = ioDispatcher) {
+                        serverName = config.host
+                    }
+                } else {
+                    rawSocket
+                }
+            } ?: throw IOException("Connection to ${config.host}:${config.port} timed out after ${CONNECT_TIMEOUT_MS}ms")
+
+            activeSocket = socket
+            val readChannel = socket.openReadChannel()
+            writeChannel = socket.openWriteChannel(autoFlush = false)
+            lastActivityMs.set(System.currentTimeMillis())
+
+            stateTracker.updateStatus(config.serverId, ConnectionStatus.CONNECTED)
+            eventBus.emit(IrcEvent.Connected(config.serverId, config.name))
+
+            // Start IRCv3 CAP negotiation + NICK/USER registration
+            sendRaw(IrcCommandBuilder.capLs302(), priority = true)
+            sendRaw(IrcCommandBuilder.nick(currentNick), priority = true)
+            sendRaw(IrcCommandBuilder.user(config.ident, config.realName), priority = true)
+
+            // Configurable PING/PONG lag watchdog
+            val pingIntervalMs = config.lagPingIntervalMs.coerceIn(10_000L, 300_000L)
+            val lagTimeoutMs = (pingIntervalMs * 2).coerceAtLeast(LAG_TIMEOUT_MS)
+            val watchdogJob = parentScope.launch(ioDispatcher) {
+                while (isActive) {
+                    delay(pingIntervalMs)
+                    val idleMs = System.currentTimeMillis() - lastActivityMs.get()
+                    if (idleMs >= lagTimeoutMs) {
+                        eventBus.emit(
+                            IrcEvent.SystemNotice(
+                                config.serverId,
+                                "Lag watchdog timeout (>${lagTimeoutMs / 1000}s); reconnecting...",
+                            )
+                        )
+                        closeActiveSocket()
+                        break
+                    }
+                    val token = "villain-${System.currentTimeMillis()}"
+                    lastPingSentMs.set(System.currentTimeMillis())
+                    runCatching { sendRaw(IrcCommandBuilder.ping(token), priority = true) }
+                }
+            }
+
+            try {
+                while (parentScope.isActive && !manualDisconnect) {
+                    val line = readChannel.readUTF8Line() ?: break
+                    lastActivityMs.set(System.currentTimeMillis())
+                    eventBus.emit(IrcEvent.RawLine(config.serverId, IrcEvent.RawLine.Direction.IN, line))
+                    val parsed = IrcMessageParser.parse(line) ?: continue
+                    handleMessage(parsed)
+                }
+            } finally {
+                watchdogJob.cancel()
+                closeActiveSocket()
+            }
+        }
+    }
+
+    private suspend fun handleMessage(msg: ParsedIrcMessage) {
+        when (msg.command) {
+            "PING" -> sendRaw(IrcCommandBuilder.pong(msg.trailing), priority = true)
+            "PONG" -> {
+                val sent = lastPingSentMs.getAndSet(0L)
+                if (sent > 0L) {
+                    val lag = (System.currentTimeMillis() - sent).coerceAtLeast(0L)
+                    stateTracker.updateLag(config.serverId, lag)
+                    eventBus.emit(IrcEvent.LagUpdate(config.serverId, lag))
+                }
+            }
+            "CAP" -> handleCap(msg)
+            "AUTHENTICATE" -> handleAuthenticate(msg)
+            "PRIVMSG" -> handlePrivMsg(msg)
+            "NOTICE" -> handleNotice(msg)
+            "JOIN" -> handleJoin(msg)
+            "PART" -> handlePart(msg)
+            "QUIT" -> handleQuit(msg)
+            "KICK" -> handleKick(msg)
+            "NICK" -> handleNick(msg)
+            "MODE" -> handleMode(msg)
+            "TOPIC" -> handleTopic(msg)
+            else -> handleNumeric(msg)
+        }
+    }
+
+    private suspend fun handleCap(msg: ParsedIrcMessage) {
+        val subCmd = msg.params.getOrNull(1)?.uppercase() ?: return
+        when (subCmd) {
+            "LS" -> {
+                val isMultiline = msg.params.getOrNull(2) == "*"
+                val capList = msg.trailing.split(' ').map { it.substringBefore('=') }
+                val toRequest = capList.filter { it in DESIRED_CAPS }
+                if (toRequest.isNotEmpty()) {
+                    sendRaw(IrcCommandBuilder.capReq(toRequest), priority = true)
+                } else if (!isMultiline) {
+                    sendRaw(IrcCommandBuilder.capEnd(), priority = true)
+                }
+            }
+            "ACK" -> {
+                val acked = msg.trailing.split(' ').toSet()
+                val saslCreds = credentialsProvider.getSaslCredentials(config.network)
+                if ("sasl" in acked && saslCreds != null) {
+                    sendRaw(IrcCommandBuilder.authenticate("PLAIN"), priority = true)
+                } else {
+                    sendRaw(IrcCommandBuilder.capEnd(), priority = true)
+                }
+            }
+            "NAK" -> sendRaw(IrcCommandBuilder.capEnd(), priority = true)
+        }
+    }
+
+    private suspend fun handleAuthenticate(msg: ParsedIrcMessage) {
+        if (msg.params.firstOrNull() == "+") {
+            val (user, pass) = credentialsProvider.getSaslCredentials(config.network) ?: run {
+                sendRaw(IrcCommandBuilder.capEnd(), priority = true)
+                return
+            }
+            val payload = "\u0000$user\u0000$pass".toByteArray(Charsets.UTF_8)
+            val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
+            sendRaw(IrcCommandBuilder.authenticate(encoded), priority = true)
+        }
+    }
+
+    private suspend fun handleNumeric(msg: ParsedIrcMessage) {
+        when (msg.numeric) {
+            1 -> { // RPL_WELCOME
+                currentNick = msg.params.firstOrNull() ?: currentNick
+                stateTracker.updateStatus(config.serverId, ConnectionStatus.REGISTERED, nick = currentNick)
+                eventBus.emit(IrcEvent.Registered(config.serverId, currentNick, config.network))
+                attemptAutoIdentify()
+                for (chan in config.autoJoinChannels) {
+                    sendRaw(IrcCommandBuilder.join(chan))
+                }
+            }
+            5 -> { // RPL_ISUPPORT
+                for (token in msg.params.drop(1)) {
+                    when {
+                        token.startsWith("NETWORK=") -> {
+                            stateTracker.updateStatus(
+                                config.serverId,
+                                ConnectionStatus.REGISTERED,
+                                networkName = token.substringAfter("NETWORK="),
+                            )
+                        }
+                        token.startsWith("MODES=") -> {
+                            token.substringAfter("MODES=").toIntOrNull()?.let {
+                                stateTracker.updateModesPerLine(config.serverId, it)
+                            }
+                        }
+                    }
+                }
+            }
+            311 -> { // RPL_WHOISUSER -> populates IAL & displays WHOIS
+                val nick = msg.params.getOrNull(1).orEmpty()
+                val user = msg.params.getOrNull(2).orEmpty()
+                val host = msg.params.getOrNull(3).orEmpty()
+                if (nick.isNotEmpty()) {
+                    stateTracker.updateIal(config.serverId, nick, user, host)
+                    eventBus.emit(
+                        IrcEvent.SystemNotice(
+                            config.serverId,
+                            "[WHOIS] $nick ($user@$host) — ${msg.trailing}",
+                        )
+                    )
+                }
+            }
+            312 -> { // RPL_WHOISSERVER
+                val nick = msg.params.getOrNull(1).orEmpty()
+                val server = msg.params.getOrNull(2).orEmpty()
+                eventBus.emit(
+                    IrcEvent.SystemNotice(config.serverId, "[WHOIS] $nick on $server (${msg.trailing})")
+                )
+            }
+            313 -> { // RPL_WHOISOPERATOR
+                val nick = msg.params.getOrNull(1).orEmpty()
+                if (nick.equals(currentNick, ignoreCase = true)) {
+                    stateTracker.onWhoisOperator(config.serverId, nick)
+                }
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[WHOIS] $nick ${msg.trailing}"))
+            }
+            314 -> { // RPL_WHOWASUSER
+                val nick = msg.params.getOrNull(1).orEmpty()
+                val user = msg.params.getOrNull(2).orEmpty()
+                val host = msg.params.getOrNull(3).orEmpty()
+                eventBus.emit(
+                    IrcEvent.SystemNotice(config.serverId, "[WHOWAS] $nick ($user@$host) — ${msg.trailing}")
+                )
+            }
+            317 -> { // RPL_WHOISIDLE
+                val nick = msg.params.getOrNull(1).orEmpty()
+                val idleSec = msg.params.getOrNull(2)?.toLongOrNull() ?: 0L
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[WHOIS] $nick idle ${idleSec}s"))
+            }
+            318 -> { // RPL_ENDOFWHOIS
+                val nick = msg.params.getOrNull(1).orEmpty()
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[WHOIS] End of WHOIS for $nick"))
+            }
+            319 -> { // RPL_WHOISCHANNELS
+                val nick = msg.params.getOrNull(1).orEmpty()
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[WHOIS] $nick channels: ${msg.trailing}"))
+            }
+            324 -> { // RPL_CHANNELMODEIS
+                val chan = msg.params.getOrNull(1) ?: return
+                val modeStr = msg.params.getOrNull(2) ?: return
+                val modeArgs = if (msg.params.size > 3) msg.params.drop(3) else emptyList()
+                stateTracker.onChannelMode(config.serverId, chan, modeStr, modeArgs)
+            }
+            330 -> { // RPL_WHOISACCOUNT
+                val nick = msg.params.getOrNull(1).orEmpty()
+                val account = msg.params.getOrNull(2).orEmpty()
+                if (nick.isNotEmpty()) {
+                    stateTracker.updateIal(config.serverId, nick, account = account.ifBlank { null })
+                    eventBus.emit(
+                        IrcEvent.SystemNotice(config.serverId, "[WHOIS] $nick ${msg.trailing} $account")
+                    )
+                }
+            }
+            332 -> { // RPL_TOPIC
+                val chan = msg.params.getOrNull(1) ?: return
+                stateTracker.onTopicChange(config.serverId, chan, msg.trailing)
+                eventBus.emit(IrcEvent.TopicChange(config.serverId, chan, msg.trailing))
+            }
+            346 -> { // RPL_INVITELIST
+                val chan = msg.params.getOrNull(1).orEmpty()
+                val mask = msg.params.getOrNull(2).orEmpty()
+                val setter = msg.params.getOrNull(3).orEmpty()
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[INVITE +I] $chan: $mask${if (setter.isNotBlank()) " (by $setter)" else ""}"))
+            }
+            347 -> { // RPL_ENDOFINVITELIST
+                val chan = msg.params.getOrNull(1).orEmpty()
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[INVITE +I] End of invite list for $chan"))
+            }
+            348 -> { // RPL_EXCEPTLIST
+                val chan = msg.params.getOrNull(1).orEmpty()
+                val mask = msg.params.getOrNull(2).orEmpty()
+                val setter = msg.params.getOrNull(3).orEmpty()
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[EXCEPT +e] $chan: $mask${if (setter.isNotBlank()) " (by $setter)" else ""}"))
+            }
+            349 -> { // RPL_ENDOFEXCEPTLIST
+                val chan = msg.params.getOrNull(1).orEmpty()
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[EXCEPT +e] End of exception list for $chan"))
+            }
+            352 -> { // RPL_WHOREPLY -> populates IAL
+                val chan = msg.params.getOrNull(1).orEmpty()
+                val user = msg.params.getOrNull(2).orEmpty()
+                val host = msg.params.getOrNull(3).orEmpty()
+                val nick = msg.params.getOrNull(5).orEmpty()
+                val flags = msg.params.getOrNull(6).orEmpty()
+                if (nick.isNotEmpty()) {
+                    stateTracker.updateIal(config.serverId, nick, user, host)
+                    eventBus.emit(IrcEvent.WhoReply(config.serverId, chan, nick, user, host, flags))
+                }
+            }
+            353 -> { // RPL_NAMREPLY
+                val chan = msg.params.getOrNull(2) ?: return
+                val nicks = msg.trailing.split(' ').filter { it.isNotBlank() }
+                stateTracker.onNamesReply(config.serverId, chan, nicks)
+            }
+            367 -> { // RPL_BANLIST -> populates IBL
+                val chan = msg.params.getOrNull(1) ?: return
+                val mask = msg.params.getOrNull(2) ?: return
+                val setBy = msg.params.getOrNull(3).orEmpty()
+                val setAt = msg.params.getOrNull(4)?.toLongOrNull() ?: 0L
+                stateTracker.onBanListEntry(config.serverId, chan, BanEntry(mask, setBy, setAt))
+                eventBus.emit(IrcEvent.BanListEntry(config.serverId, chan, mask, setBy, setAt))
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[BAN +b] $chan: $mask${if (setBy.isNotBlank()) " (by $setBy)" else ""}"))
+            }
+            368 -> { // RPL_ENDOFBANLIST
+                val chan = msg.params.getOrNull(1).orEmpty()
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[BAN +b] End of ban list for $chan"))
+            }
+            369 -> { // RPL_ENDOFWHOWAS
+                val nick = msg.params.getOrNull(1).orEmpty()
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[WHOWAS] End of WHOWAS for $nick"))
+            }
+            381 -> { // RPL_YOUREOPER
+                stateTracker.setIrcOp(config.serverId, true)
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[OPER] ${msg.trailing}"))
+            }
+            401, 403, 404, 406, 441, 442, 482 -> { // Common channel/nick error numerics
+                val target = msg.params.drop(1).joinToString(" ")
+                val detail = listOf(target, msg.trailing).filter { it.isNotBlank() }.joinToString(": ")
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[${msg.numeric}] $detail"))
+            }
+            730 -> { // RPL_MONONLINE
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[NOTIFY] Online: ${msg.trailing}"))
+            }
+            731 -> { // RPL_MONOFFLINE
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[NOTIFY] Offline: ${msg.trailing}"))
+            }
+            433 -> { // ERR_NICKNAMEINUSE
+                nickAttempt++
+                currentNick = if (nickAttempt == 1 && config.altNick.isNotBlank()) {
+                    config.altNick
+                } else {
+                    "${config.nick}_${nickAttempt}"
+                }
+                sendRaw(IrcCommandBuilder.nick(currentNick), priority = true)
+            }
+            903, 904, 905, 906, 907 -> { // SASL success/fail -> complete CAP negotiation
+                sendRaw(IrcCommandBuilder.capEnd(), priority = true)
+            }
+        }
+    }
+
+    private suspend fun handlePrivMsg(msg: ParsedIrcMessage) {
+        val target = msg.params.firstOrNull() ?: return
+        val hm = msg.hostmask ?: return
+        if (hm.host.isNotEmpty()) stateTracker.updateIal(config.serverId, hm.nick, hm.user, hm.host)
+
+        val ctcp = IrcMessageParser.parseCtcp(msg.trailing)
+        if (ctcp != null) {
+            if (ctcp.command == "ACTION") {
+                eventBus.emit(
+                    IrcEvent.PrivMsg(
+                        serverId = config.serverId,
+                        target = target,
+                        senderNick = hm.nick,
+                        senderHost = hm.full,
+                        message = ctcp.args,
+                        isAction = true,
+                        tags = msg.tags,
+                    )
+                )
+            } else {
+                eventBus.emit(
+                    IrcEvent.Ctcp(
+                        serverId = config.serverId,
+                        target = target,
+                        senderNick = hm.nick,
+                        senderHost = hm.full,
+                        command = ctcp.command,
+                        args = ctcp.args,
+                    )
+                )
+                if (ctcp.command == "VERSION") {
+                    val reply = config.ctcpVersionReply.ifBlank { "ViLLaiN mIRC Android" }
+                    sendRaw(IrcCommandBuilder.notice(hm.nick, "\u0001VERSION $reply\u0001"))
+                } else if (ctcp.command == "PING") {
+                    sendRaw(IrcCommandBuilder.notice(hm.nick, "\u0001PING ${ctcp.args}\u0001"))
+                }
+            }
+        } else {
+            eventBus.emit(
+                IrcEvent.PrivMsg(
+                    serverId = config.serverId,
+                    target = target,
+                    senderNick = hm.nick,
+                    senderHost = hm.full,
+                    message = msg.trailing,
+                    tags = msg.tags,
+                )
+            )
+        }
+    }
+
+    private suspend fun handleNotice(msg: ParsedIrcMessage) {
+        val target = msg.params.firstOrNull() ?: return
+        val hm = msg.hostmask ?: return
+        eventBus.emit(
+            IrcEvent.Notice(
+                serverId = config.serverId,
+                target = target,
+                senderNick = hm.nick,
+                senderHost = hm.full,
+                message = msg.trailing,
+            )
+        )
+        // Keystore-backed V-Auto ID response to NickServ registration prompt
+        if (hm.nick.equals("NickServ", ignoreCase = true) &&
+            msg.trailing.contains("IDENTIFY", ignoreCase = true)
+        ) {
+            attemptAutoIdentify()
+        }
+    }
+
+    private suspend fun handleJoin(msg: ParsedIrcMessage) {
+        val chan = msg.params.firstOrNull() ?: return
+        val hm = msg.hostmask ?: return
+        val account = msg.params.getOrNull(1)?.takeIf { it != "*" }
+        stateTracker.onJoin(config.serverId, chan, hm.nick, hm.user, hm.host, account)
+        eventBus.emit(IrcEvent.Join(config.serverId, chan, hm.nick, hm.full, account))
+
+        if (hm.nick.equals(currentNick, ignoreCase = true)) {
+            // Sync IAL, channel modes, and IBL automatically upon joining channel
+            sendRaw(IrcCommandBuilder.who(chan))
+            sendRaw(IrcCommandBuilder.mode(chan))
+            sendRaw(IrcCommandBuilder.mode(chan, "+b"))
+        }
+    }
+
+    private fun handlePart(msg: ParsedIrcMessage) {
+        val chan = msg.params.firstOrNull() ?: return
+        val hm = msg.hostmask ?: return
+        val reason = msg.params.getOrNull(1).orEmpty()
+        stateTracker.onPartOrKick(config.serverId, chan, hm.nick, hm.nick.equals(currentNick, ignoreCase = true))
+        eventBus.emit(IrcEvent.Part(config.serverId, chan, hm.nick, reason))
+    }
+
+    private fun handleQuit(msg: ParsedIrcMessage) {
+        val hm = msg.hostmask ?: return
+        stateTracker.onQuit(config.serverId, hm.nick)
+        eventBus.emit(IrcEvent.Quit(config.serverId, hm.nick, msg.trailing))
+    }
+
+    private suspend fun handleKick(msg: ParsedIrcMessage) {
+        val chan = msg.params.getOrNull(0) ?: return
+        val target = msg.params.getOrNull(1) ?: return
+        val reason = msg.params.getOrNull(2).orEmpty()
+        val kicker = msg.hostmask?.nick.orEmpty()
+        val isSelf = target.equals(currentNick, ignoreCase = true)
+        stateTracker.onPartOrKick(config.serverId, chan, target, isSelf)
+        eventBus.emit(IrcEvent.Kick(config.serverId, chan, kicker, target, reason))
+        if (isSelf && config.autoRejoinOnKick) {
+            delay(1_500L)
+            runCatching { sendRaw(IrcCommandBuilder.join(chan)) }
+        }
+    }
+
+    private fun handleNick(msg: ParsedIrcMessage) {
+        val oldNick = msg.hostmask?.nick ?: return
+        val newNick = msg.params.firstOrNull() ?: return
+        val isSelf = oldNick.equals(currentNick, ignoreCase = true)
+        if (isSelf) currentNick = newNick
+        stateTracker.onNickChange(config.serverId, oldNick, newNick, isSelf)
+        eventBus.emit(IrcEvent.NickChange(config.serverId, oldNick, newNick))
+    }
+
+    private fun handleMode(msg: ParsedIrcMessage) {
+        val target = msg.params.getOrNull(0) ?: return
+        val modes = msg.params.getOrNull(1) ?: return
+        val args = if (msg.params.size > 2) msg.params.drop(2) else emptyList()
+        val setter = msg.hostmask?.nick.orEmpty()
+        if (target.startsWith("#") || target.startsWith("&")) {
+            stateTracker.onChannelMode(config.serverId, target, modes, args, setter)
+        } else if (target.equals(currentNick, ignoreCase = true)) {
+            stateTracker.onUserMode(config.serverId, target, modes)
+        }
+        eventBus.emit(IrcEvent.ModeChange(config.serverId, target, setter, modes, args))
+    }
+
+    private fun handleTopic(msg: ParsedIrcMessage) {
+        val chan = msg.params.firstOrNull() ?: return
+        val setter = msg.hostmask?.nick
+        stateTracker.onTopicChange(config.serverId, chan, msg.trailing)
+        eventBus.emit(IrcEvent.TopicChange(config.serverId, chan, msg.trailing, setter))
+    }
+
+    private suspend fun attemptAutoIdentify() {
+        if (autoIdSent) return
+        val password = credentialsProvider.getNickServPassword(config.network, currentNick) ?: return
+        autoIdSent = true
+        sendRaw(IrcCommandBuilder.privMsg("NickServ", "IDENTIFY $password"), priority = true)
+    }
+
+    private fun closeActiveSocket() {
+        runCatching { activeSocket?.close() }
+        activeSocket = null
+        writeChannel = null
+    }
+}

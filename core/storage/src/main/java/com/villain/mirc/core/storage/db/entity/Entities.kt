@@ -1,0 +1,143 @@
+package com.villain.mirc.core.storage.db.entity
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.Fts4
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "servers")
+data class ServerEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val network: String,
+    val host: String,
+    val port: Int,
+    val useTls: Boolean = false,
+    val isDefault: Boolean = false,
+    val autoConnect: Boolean = false,
+    val nick: String = "V-irc_User",
+    val altNick: String = "V-irc_User2",
+    val ident: String = "ViLLaiN_Irc",
+    val realName: String = "ViLLaiN Irc Android",
+)
+
+@Entity(
+    tableName = "channels",
+    indices = [Index(value = ["serverId", "name"], unique = true)],
+)
+data class ChannelEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val serverId: Long,
+    val name: String,
+    val topic: String = "",
+    val autoJoin: Boolean = false,
+    val unreadCount: Int = 0,
+    val lastReadMessageId: Long = 0,
+)
+
+@Entity(
+    tableName = "chat_messages",
+    indices = [Index(value = ["serverId", "bufferName", "timestampMillis"])],
+)
+data class ChatMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val serverId: Long,
+    val bufferName: String,
+    val senderNick: String,
+    val senderHost: String = "",
+    val content: String,
+    val messageType: String = "PRIVMSG",
+    val timestampMillis: Long,
+)
+
+@Fts4(contentEntity = ChatMessageEntity::class)
+@Entity(tableName = "chat_messages_fts")
+data class ChatMessageFtsEntity(
+    @ColumnInfo(name = "bufferName") val bufferName: String,
+    @ColumnInfo(name = "senderNick") val senderNick: String,
+    @ColumnInfo(name = "content") val content: String,
+)
+
+@Entity(
+    tableName = "ignore_rules",
+    indices = [Index(value = ["hostmask", "network"], unique = true)],
+)
+data class IgnoreRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val hostmask: String,
+    val network: String,
+    val flags: String,
+)
+
+@Entity(
+    tableName = "user_levels",
+    indices = [Index(value = ["levelName", "hostmask"], unique = true)],
+)
+data class UserLevelEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val levelName: String,
+    val hostmask: String,
+)
+
+@Entity(
+    tableName = "whitelist_entries",
+    indices = [Index(value = ["entry"], unique = true)],
+)
+data class WhitelistEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val entry: String,
+    val entryType: String = "NICK_OR_TOKEN",
+)
+
+@Entity(
+    tableName = "bad_nicks",
+    indices = [Index(value = ["pattern"], unique = true)],
+)
+data class BadNickEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val pattern: String,
+    val isRegex: Boolean = false,
+)
+
+@Entity(
+    tableName = "ban_patterns",
+    indices = [Index(value = ["pattern"], unique = true)],
+)
+data class BanPatternEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val pattern: String,
+    val isRegex: Boolean = false,
+)
+
+@Entity(
+    tableName = "kick_messages",
+    indices = [Index(value = ["message"], unique = true)],
+)
+data class KickMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val message: String,
+)
+
+@Entity(
+    tableName = "ban_logs",
+    indices = [Index(value = ["channel", "bannedAtMillis"])],
+)
+data class BanLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val channel: String,
+    val nick: String,
+    val hostmask: String,
+    val reason: String,
+    val bannedAtMillis: Long,
+    val unbanAtMillis: Long,
+    val unbanned: Boolean = false,
+)
+
+@Entity(tableName = "threat_scores")
+data class ThreatScoreEntity(
+    @PrimaryKey val hostOrNick: String,
+    val score: Int,
+    val lastUpdatedMillis: Long,
+    val reasons: String,
+)

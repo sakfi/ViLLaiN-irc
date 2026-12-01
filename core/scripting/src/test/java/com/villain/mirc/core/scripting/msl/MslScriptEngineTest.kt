@@ -1,0 +1,472 @@
+package com.villain.mirc.core.scripting.msl
+
+import com.villain.mirc.core.irc.IrcEvent
+import com.villain.mirc.core.irc.state.IrcStateTracker
+import com.villain.mirc.core.scripting.aliases.SlashAliasEngine
+import com.villain.mirc.core.scripting.automation.AutomationModules
+import com.villain.mirc.core.scripting.defense.UltimateDefenseEngine
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import kotlin.time.Duration.Companion.milliseconds
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MslScriptEngineTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private fun msl(template: String): String = template.trimIndent().replace("§", "$")
+
+    private class FakeHostBridge(
+        private val scriptDir: File,
+        var activeBuffer: String = "#bangladesh",
+        var serverInfo: MslServerInfo = MslServerInfo(
+            host = "irc.bdchat.com",
+            port = 9000,
+            network = "BDCHAT",
+            nick = "ViLLaiN",
+            altNick = "ViLLaiN_",
+        ),
+    ) : MslHostBridge {
+        val sentRaw = mutableListOf<Pair<Long, String>>()
+        val echoes = mutableListOf<Triple<Long, String, String>>()
+
+        override suspend fun sendRawIrc(serverId: Long, rawLine: String) {
+            sentRaw.add(serverId to rawLine)
+        }
+
+        override fun appendEcho(serverId: Long, targetBuffer: String, text: String) {
+            echoes.add(Triple(serverId, targetBuffer, text))
+        }
+
+        override fun getActiveBuffer(serverId: Long): String = activeBuffer
+
+        override fun getServerInfo(serverId: Long): MslServerInfo = serverInfo
+
+        override fun getScriptDir(): File = scriptDir
+    }
+
+    private fun createHarness(): Triple<MslScriptEngine, FakeHostBridge, SlashAliasEngine> {
+        val stateTracker = IrcStateTracker()
+        val slashAliasEngine = SlashAliasEngine(
+            stateTracker = stateTracker,
+            defenseEngine = UltimateDefenseEngine(),
+            automationModules = AutomationModules(),
+        )
+        val engine = MslScriptEngine(stateTracker, slashAliasEngine)
+        val scriptDir = tempFolder.newFolder("msl_scripts_${System.nanoTime()}")
+        val bridge = FakeHostBridge(scriptDir)
+        val store = InMemoryMslVariableStore()
+        engine.configure(hostBridge = bridge, variableStore = store)
+        return Triple(engine, bridge, slashAliasEngine)
+    }
+
+    @Test
+    fun parsesCommentsIniFormatBraceBlocksPipeSeparatorsAndConcat() = runTest {
+        val (engine, bridge, _) = createHarness()
+        val iniScript = msl(
+            """
+            [script]
+            n0=; Leading line comment
+            n1=/* Multi-line
+            n2=   block comment */
+            n3=alias greet {
+            n4=  var %prefix = Hello §+ ,
+            n5=  msg #bangladesh %prefix §1- | echo -a Greeted §1
+            n6=}
+            """
+        )
+
+        val summary = engine.loadScript(
+            id = "ini1",
+            fileName = "classic.ini",
+            sourceCode = iniScript,
+            enabled = true,
+        )
+        assertEquals(1, summary.aliasCount)
+
+        val result = engine.executePublicAlias(1L, "#bangladesh", "greet", "DaRk")
+        assertTrue(result.handled)
+        assertEquals(listOf("PRIVMSG #bangladesh :Hello, DaRk"), result.rawIrcCommands)
+        assertTrue(bridge.echoes.any { it.third == "Greeted DaRk" })
+    }
+
+    @Test
+    fun triggersOnLoadAndOnUnloadLifecycleEvents() = runTest {
+        val (engine, bridge, _) = createHarness()
+        val src = msl(
+            """
+            on *:LOAD:{
+              set %loaded_flag yes
+              echo -a Script Loaded!
+            }
+            on *:UNLOAD:{
+              unset %loaded_flag
+              echo -a Script Unloaded!
+            }
+            """
+        )
+
+        engine.loadScript(
+            id = "life1",
+            fileName = "lifecycle.mrc",
+            sourceCode = src,
+            enabled = true,
+            triggerOnLoad = true,
+        )
+        assertEquals("yes", engine.getGlobalVariable("%loaded_flag"))
+        assertTrue(bridge.echoes.any { it.third == "Script Loaded!" })
+
+        engine.unloadScript("life1")
+        assertNull(engine.getGlobalVariable("%loaded_flag"))
+        assertTrue(bridge.echoes.any { it.third == "Script Unloaded!" })
+    }
+
+    @Test
+    fun supportsGroupsEnableAndDisableCommands() = runTest {
+        val (engine, _, _) = createHarness()
+        val src = msl(
+            """
+            #autoreply off
+            on *:TEXT:!ping:#:{
+              msg §chan PONG §nick
+            }
+            #autoreply end
+
+            alias toggle_on {
+              .enable #autoreply
+            }
+            alias toggle_off {
+              .disable #autoreply
+            }
+            """
+        )
+
+        engine.loadScript("grp1", "groups.mrc", src)
+
+        val pingEvent = IrcEvent.PrivMsg(
+            serverId = 1L,
+            target = "#bangladesh",
+            senderNick = "Alice",
+            senderHost = "Alice!u@host.org",
+            message = "!ping",
+        )
+
+        // Initially disabled
+        val res1 = engine.dispatchIrcEvent(pingEvent)
+        assertFalse(res1.handled)
+        assertTrue(res1.rawIrcCommands.isEmpty())
+
+        // Enable via alias
+        engine.executePublicAlias(1L, "#bangladesh", "toggle_on", "")
+        val res2 = engine.dispatchIrcEvent(pingEvent)
+        assertTrue(res2.handled)
+        assertEquals(listOf("PRIVMSG #bangladesh :PONG Alice"), res2.rawIrcCommands)
+
+        // Disable via alias
+        engine.executePublicAlias(1L, "#bangladesh", "toggle_off", "")
+        val res3 = engine.dispatchIrcEvent(pingEvent)
+        assertFalse(res3.handled)
+    }
+
+    @Test
+    fun registersPublicAliasesInSlashEngineAndSupportsLocalCustomIdentifiersWithReturn() = runTest {
+        val (engine, _, slashEngine) = createHarness()
+        val src = msl(
+            """
+            alias -l double_num {
+              return §calc(§1 * 2)
+            }
+            alias calc2 {
+              var %res = §double_num(§1)
+              echo -a Result= §+ %res
+            }
+            """
+        )
+
+        engine.loadScript("al1", "aliases.mrc", src)
+
+        // Public alias registered in SlashAliasEngine
+        assertTrue(engine.hasPublicAlias("calc2"))
+        assertFalse(engine.hasPublicAlias("double_num"))
+
+        val slashRes = slashEngine.resolve(1L, "#bangladesh", "/calc2 21")
+        assertTrue(slashRes.handled)
+        assertEquals("calc2", slashRes.mslAliasName)
+        assertEquals("21", slashRes.mslAliasArgs)
+
+        val execRes = engine.executePublicAlias(1L, "#bangladesh", "calc2", "21")
+        assertTrue(execRes.handled)
+        assertTrue(execRes.echoes.any { it.second == "Result=42" })
+    }
+
+    @Test
+    fun dispatchesOnTextWildcardAndRegexAndOnJoinAutoVoice() = runTest {
+        val (engine, _, _) = createHarness()
+        val src = msl(
+            """
+            on *:TEXT:!hello*:#:{
+              msg §chan Welcome §nick §+ !
+            }
+            on §*:TEXT:/^!roll\s+(\d+)$/i:#:{
+              msg §chan Rolling for §nick
+            }
+            on *:JOIN:#:{
+              mode §chan +v §nick
+              msg §chan Hi §nick
+            }
+            """
+        )
+
+        engine.loadScript("ev1", "events.mrc", src)
+
+        val textRes = engine.dispatchIrcEvent(
+            IrcEvent.PrivMsg(1L, "#bangladesh", "Bob", "Bob!b@isp.net", "!hello world")
+        )
+        assertEquals(listOf("PRIVMSG #bangladesh :Welcome Bob!"), textRes.rawIrcCommands)
+
+        val regexRes = engine.dispatchIrcEvent(
+            IrcEvent.PrivMsg(1L, "#bangladesh", "Bob", "Bob!b@isp.net", "!ROLL 20")
+        )
+        assertEquals(listOf("PRIVMSG #bangladesh :Rolling for Bob"), regexRes.rawIrcCommands)
+
+        val joinRes = engine.dispatchIrcEvent(
+            IrcEvent.Join(1L, "#bangladesh", "Charlie", "Charlie!c@host.bd")
+        )
+        assertEquals(
+            listOf(
+                "MODE #bangladesh +v Charlie",
+                "PRIVMSG #bangladesh :Hi Charlie",
+            ),
+            joinRes.rawIrcCommands,
+        )
+    }
+
+    @Test
+    fun dispatchesOnInputWithHaltAndHaltdef() = runTest {
+        val (engine, _, _) = createHarness()
+        val src = msl(
+            """
+            on *:INPUT:#:{
+              if (§1 == !shout) {
+                msg §active SHOUT: §2-
+                haltdef
+              }
+            }
+            """
+        )
+
+        engine.loadScript("in1", "input.mrc", src)
+
+        val intercepted = engine.dispatchInput(1L, "#bangladesh", "!shout hello team")
+        assertTrue(intercepted.handled)
+        assertTrue(intercepted.haltedDefault)
+        assertEquals(listOf("PRIVMSG #bangladesh :SHOUT: hello team"), intercepted.rawIrcCommands)
+
+        val passthrough = engine.dispatchInput(1L, "#bangladesh", "normal chat line")
+        assertTrue(passthrough.handled)
+        assertFalse(passthrough.halted)
+        assertFalse(passthrough.haltedDefault)
+        assertTrue(passthrough.rawIrcCommands.isEmpty())
+    }
+
+    @Test
+    fun dispatchesCtcpAndRawEvents() = runTest {
+        val (engine, _, _) = createHarness()
+        val src = msl(
+            """
+            ctcp *:VERSION:*:{
+              notice §nick ViLLaiN mIRC Custom
+            }
+            raw 353:*:{
+              echo -a Names raw received: §1-
+            }
+            """
+        )
+
+        engine.loadScript("cr1", "ctcp_raw.mrc", src)
+
+        val ctcpRes = engine.dispatchIrcEvent(
+            IrcEvent.Ctcp(1L, "ViLLaiN", "Dave", "Dave!d@net", "VERSION", "")
+        )
+        assertEquals(listOf("NOTICE Dave :ViLLaiN mIRC Custom"), ctcpRes.rawIrcCommands)
+
+        val rawRes = engine.dispatchIrcEvent(
+            IrcEvent.RawLine(1L, IrcEvent.RawLine.Direction.IN, ":irc.bdchat.com 353 ViLLaiN = #bangladesh :@ViLLaiN Alice")
+        )
+        assertTrue(rawRes.handled)
+        assertTrue(rawRes.echoes.any { it.second.contains("Names raw received:") })
+    }
+
+    @Test
+    fun evaluatesControlFlowVariablesBuiltInIdentifiersAndSandboxedFileIo() = runTest {
+        val (engine, bridge, _) = createHarness()
+        val src = msl(
+            """
+            alias test_core {
+              set %counter 1
+              inc %counter 4
+              dec %counter 2
+              var %sum = 0
+              var %i = 1
+              while (%i <= %counter) {
+                var %sum = §calc(%sum + %i)
+                inc %i
+              }
+              if (%sum == 6) {
+                var %status = ok
+              }
+              else {
+                var %status = bad
+              }
+              var %tok = §gettok(alpha.beta.gamma,2,46)
+              var %num = §numtok(alpha.beta.gamma,46)
+              var %added = §addtok(a b,c,32)
+              var %check = §iif(§istok(%added,c,32),YES,NO)
+              var %str = §replace(§left(abcdef,4),bc,XY)
+              write notes.txt First Line
+              write notes.txt Second Line
+              var %line2 = §read(notes.txt,2)
+              writeini prefs.ini general greeting HiThere
+              var %iniVal = §readini(prefs.ini,general,greeting)
+              remini prefs.ini general greeting
+              var %iniGone = §readini(prefs.ini,general,greeting)
+              goto done
+              echo -a SHOULD_NOT_PRINT
+              :done
+              echo -a sum=%sum status=%status tok=%tok num=%num check=%check str=%str line2=%line2 ini=%iniVal gone=%iniGone
+            }
+            """
+        )
+
+        engine.loadScript("core1", "core.mrc", src)
+        val res = engine.executePublicAlias(1L, "#bangladesh", "test_core", "")
+        assertTrue(res.handled)
+        assertEquals("3", engine.getGlobalVariable("%counter"))
+
+        val output = res.echoes.last().second
+        assertFalse(res.echoes.any { it.second == "SHOULD_NOT_PRINT" })
+        assertTrue("Unexpected output: $output", output.contains("sum=6"))
+        assertTrue("Unexpected output: $output", output.contains("status=ok"))
+        assertTrue("Unexpected output: $output", output.contains("tok=beta"))
+        assertTrue("Unexpected output: $output", output.contains("num=3"))
+        assertTrue("Unexpected output: $output", output.contains("check=YES"))
+        assertTrue("Unexpected output: $output", output.contains("str=aXYd"))
+        assertTrue("Unexpected output: $output", output.contains("line2=Second Line"))
+        assertTrue("Unexpected output: $output", output.contains("ini=HiThere"))
+        assertTrue("Unexpected output: $output", output.endsWith("gone="))
+
+        // Verify files are sandboxed inside $scriptdir
+        assertTrue(File(bridge.getScriptDir(), "notes.txt").exists())
+        assertTrue(File(bridge.getScriptDir(), "prefs.ini").exists())
+    }
+
+    @Test
+    fun executesAndCancelsCoroutineBackedTimers() = runTest {
+        val stateTracker = IrcStateTracker()
+        val slashAliasEngine = SlashAliasEngine(
+            stateTracker = stateTracker,
+            defenseEngine = UltimateDefenseEngine(),
+            automationModules = AutomationModules(),
+        )
+        val engine = MslScriptEngine(stateTracker, slashAliasEngine)
+        val bridge = FakeHostBridge(tempFolder.newFolder("timer_scripts"))
+        engine.configure(
+            hostBridge = bridge,
+            variableStore = InMemoryMslVariableStore(),
+            timerScope = this,
+        )
+
+        val src = msl(
+            """
+            alias start_ping {
+              .timerping 3 2 msg #bangladesh tick
+            }
+            alias stop_ping {
+              .timerping off
+            }
+            """
+        )
+
+        engine.loadScript("tm1", "timers.mrc", src)
+        engine.executePublicAlias(1L, "#bangladesh", "start_ping", "")
+        assertTrue("ping" in engine.getActiveTimerNames())
+
+        advanceTimeBy(4_500.milliseconds)
+        runCurrent()
+        assertEquals(2, bridge.sentRaw.count { it.second == "PRIVMSG #bangladesh :tick" })
+
+        engine.executePublicAlias(1L, "#bangladesh", "stop_ping", "")
+        assertFalse("ping" in engine.getActiveTimerNames())
+
+        advanceTimeBy(5_000.milliseconds)
+        runCurrent()
+        assertEquals(2, bridge.sentRaw.count { it.second == "PRIVMSG #bangladesh :tick" })
+    }
+
+    @Test
+    fun parsesAndExecutesDynamicPopupMenus() = runTest {
+        val (engine, _, _) = createHarness()
+        val src = msl(
+            """
+            menu nicklist {
+              Slap User:me slaps §1 around with a trout
+              Give Voice:mode §chan +v §1
+            }
+            menu channel {
+              Announce Rules:msg §chan Be respectful!
+            }
+            """
+        )
+
+        engine.loadScript("mn1", "popups.mrc", src)
+
+        val nickMenus = engine.getMenuItemsForScope(MslMenuScope.NICKLIST)
+        val chanMenus = engine.getMenuItemsForScope(MslMenuScope.CHANNEL)
+        assertEquals(2, nickMenus.size)
+        assertEquals(1, chanMenus.size)
+
+        val slapItem = nickMenus.first { it.label == "Slap User" }
+        val slapRes = engine.executeMenuItem(slapItem.id, 1L, "#bangladesh", "@TargetNick")
+        assertTrue(slapRes.handled)
+        assertEquals(
+            listOf("PRIVMSG #bangladesh :\u0001ACTION slaps TargetNick around with a trout\u0001"),
+            slapRes.rawIrcCommands,
+        )
+
+        val rulesRes = engine.executeMenuItem(chanMenus.first().id, 1L, "#bangladesh")
+        assertEquals(listOf("PRIVMSG #bangladesh :Be respectful!"), rulesRes.rawIrcCommands)
+    }
+
+    @Test
+    fun gracefullyWarnsOnWindowsOnlyConstructsWithoutCrashing() = runTest {
+        val (engine, _, _) = createHarness()
+        val src = msl(
+            """
+            alias win_test {
+              dll mdx.dll SetControlMDX 1 2
+              dialog -m test test
+              echo -a Still Running: §dll(mdx.dll,GetVersion,0)
+            }
+            """
+        )
+
+        val summary = engine.loadScript("win1", "windows_legacy.mrc", src)
+        assertTrue(summary.warningCount > 0)
+
+        val res = engine.executePublicAlias(1L, "#bangladesh", "win_test", "")
+        assertTrue(res.handled)
+        assertTrue(res.echoes.any { it.second.startsWith("Still Running:") })
+        assertTrue(engine.consoleLogs.value.any { it.level == MslLogLevel.WARN && it.message.contains("Windows-only", ignoreCase = true) })
+    }
+}

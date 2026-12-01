@@ -1,0 +1,39 @@
+# Android & Gradle
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+bin/
+gen/
+out/
+build/
+*/build/
+.gradle/
+.kotlin/
+local.properties
+.idea/
+.vscode/
+*.iml
+captures/
+.cxx/
+.externalNativeBuild/
+
+# Keystores & Secrets
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties
+secrets.properties
+
+# Behavioral reference & local planning workbooks
+_ref_AndroidIRCx/
+../_ref_AndroidIRCx/
+ViLLaiN_mIRC_Android_Review_Plan.xlsx
+
+# OS & Temp
+.DS_Store
+Thumbs.db
+*.tmp
+~$*.xlsx

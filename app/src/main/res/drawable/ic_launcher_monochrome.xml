@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Pure white flat silhouette (V-blades + # crown) inside the 66dp adaptive safe zone -->
+    <group
+        android:translateX="21.6"
+        android:translateY="21.6"
+        android:scaleX="2.7"
+        android:scaleY="2.7">
+        <!-- # Crown emblem -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M9.7,2.0 L11.1,2.0 L10.5,8.8 L9.1,8.8 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M13.5,2.0 L14.9,2.0 L14.3,8.8 L12.9,8.8 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M8.2,3.8 L16.2,3.8 L16.0,5.0 L8.0,5.0 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M7.8,6.0 L15.8,6.0 L15.6,7.2 L7.6,7.2 Z" />
+        <!-- Winged V-blades emblem -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M2.0,7.2 L6.0,8.6 L12.0,16.6 L18.0,8.6 L22.0,7.2 L19.6,12.2 L12.0,22.0 L4.4,12.2 Z" />
+    </group>
+</vector>

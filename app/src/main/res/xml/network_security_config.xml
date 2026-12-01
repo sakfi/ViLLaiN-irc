@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Android 17 (API 37) compliant Network Security Config.
+        Permits cleartext TCP fallback for legacy IRC servers (ports 6667/9000)
+        and trusts system + user-installed CAs for IRC TLS (port 6697).
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
