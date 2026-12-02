@@ -326,4 +326,46 @@ class ServerAutomationTest {
 
         assertEquals(listOf("PRIVMSG NickServ :IDENTIFY ReclaimPass99"), sentLines)
     }
+
+    @Test
+    fun bdchatDefaultPreset_rplWelcomeDispatchesJoinBangladeshImmediately() = runTest {
+        val eventBus = IrcEventBus()
+        val stateTracker = IrcStateTracker()
+        val sentLines = mutableListOf<String>()
+
+        val config = IrcServerConfig(
+            serverId = 1L,
+            name = "BDCHAT",
+            network = "BDCHAT",
+            host = "irc.bdchat.com",
+            port = 6667,
+            useTls = false,
+            nick = "V-irc_User",
+            altNick = "V-irc_User2",
+            ident = "ViLLaiN_Irc",
+            realName = "ViLLaiN Irc Android",
+            autoJoinChannels = listOf("#bangladesh"),
+            autoIdentifyEnabled = false,
+        )
+        val creds = object : IrcCredentialsProvider {
+            override fun getSaslCredentials(network: String): Pair<String, String>? = null
+            override fun getNickServPassword(network: String, nick: String): String? = null
+            override fun getServerIdentifyPassword(serverId: Long): String? = null
+        }
+
+        val client = IrcConnectionClient(
+            config = config,
+            eventBus = eventBus,
+            stateTracker = stateTracker,
+            credentialsProvider = creds,
+            customLineSender = { line -> sentLines.add(line) },
+        )
+
+        client.handleIncomingLineForTest(
+            ":irc.bdchat.com 001 V-irc_User :Welcome to BDCHAT IRC Network",
+            sessionScope = this,
+        )
+
+        assertEquals(listOf("JOIN #bangladesh"), sentLines)
+    }
 }

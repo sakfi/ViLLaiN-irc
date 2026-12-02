@@ -131,6 +131,7 @@ data class UserPreferencesSnapshot(
     val notifyNicks: List<String> = emptyList(),
     val defaultLiberaCleaned: Boolean = false,
     val defaultIdentityMigratedV2: Boolean = false,
+    val defaultBdchatAutoJoinSeeded: Boolean = false,
     val dismissedUpdateTag: String = "",
 ) {
     companion object {
@@ -259,6 +260,7 @@ class AppPreferences @Inject constructor(
         val NOTIFY_NICKS = stringPreferencesKey("notify_nicks")
         val DEFAULT_LIBERA_CLEANED = booleanPreferencesKey("default_libera_cleaned")
         val DEFAULT_IDENTITY_MIGRATED_V2 = booleanPreferencesKey("default_identity_migrated_v2")
+        val DEFAULT_BDCHAT_AUTO_JOIN_SEEDED = booleanPreferencesKey("default_bdchat_auto_join_seeded")
         val DISMISSED_UPDATE_TAG = stringPreferencesKey("dismissed_update_tag")
     }
 
@@ -363,6 +365,7 @@ class AppPreferences @Inject constructor(
             notifyNicks = decodeList(prefs[Keys.NOTIFY_NICKS]),
             defaultLiberaCleaned = prefs[Keys.DEFAULT_LIBERA_CLEANED] ?: false,
             defaultIdentityMigratedV2 = prefs[Keys.DEFAULT_IDENTITY_MIGRATED_V2] ?: false,
+            defaultBdchatAutoJoinSeeded = prefs[Keys.DEFAULT_BDCHAT_AUTO_JOIN_SEEDED] ?: false,
             dismissedUpdateTag = prefs[Keys.DISMISSED_UPDATE_TAG].orEmpty(),
         )
     }
@@ -718,6 +721,10 @@ class AppPreferences @Inject constructor(
         context.villainDataStore.edit { it[Keys.DEFAULT_LIBERA_CLEANED] = true }
     }
 
+    suspend fun markDefaultBdchatAutoJoinSeeded() {
+        context.villainDataStore.edit { it[Keys.DEFAULT_BDCHAT_AUTO_JOIN_SEEDED] = true }
+    }
+
     /**
      * Migrates unmodified legacy default identity values (`ViLLaiN` / `FeaR` / `ViLLaiN mIRC Android`)
      * to the updated ViLLaiN Irc Android defaults while preserving custom user-edited values.
@@ -756,8 +763,10 @@ class AppPreferences @Inject constructor(
     suspend fun resetAllToDefaults() {
         context.villainDataStore.edit {
             val cleaned = it[Keys.DEFAULT_LIBERA_CLEANED] ?: false
+            val autoJoinSeeded = it[Keys.DEFAULT_BDCHAT_AUTO_JOIN_SEEDED] ?: false
             it.clear()
             if (cleaned) it[Keys.DEFAULT_LIBERA_CLEANED] = true
+            if (autoJoinSeeded) it[Keys.DEFAULT_BDCHAT_AUTO_JOIN_SEEDED] = true
             it[Keys.DEFAULT_IDENTITY_MIGRATED_V2] = true
         }
     }

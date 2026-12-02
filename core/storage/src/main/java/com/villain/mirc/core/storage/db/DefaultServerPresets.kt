@@ -6,7 +6,8 @@ import com.villain.mirc.core.storage.prefs.UserPreferencesSnapshot
 /**
  * Built-in default IRC server presets for ViLLaiN Irc.
  *
- * BDCHAT (`irc.bdchat.com`) serves plaintext IRC on port 6667 (primary) and 7000 (alternate).
+ * BDCHAT (`irc.bdchat.com`) serves plaintext IRC on port 6667 (primary) and 7000 (alternate),
+ * and automatically joins `#bangladesh` upon registration (`001` / `RPL_WELCOME`).
  * TLS port 6697 is closed on `irc.bdchat.com`, so TLS defaults to disabled (`false`).
  */
 object DefaultServerPresets {
@@ -16,8 +17,10 @@ object DefaultServerPresets {
     const val BDCHAT_PRIMARY_PORT = 6667
     const val BDCHAT_ALT_PLAINTEXT_PORT = 7000
     const val BDCHAT_USE_TLS = false
+    const val BDCHAT_DEFAULT_AUTO_JOIN = "#bangladesh"
 
     val BDCHAT_PLAINTEXT_PORTS: List<Int> = listOf(BDCHAT_PRIMARY_PORT, BDCHAT_ALT_PLAINTEXT_PORT)
+    val BDCHAT_DEFAULT_AUTO_JOIN_CHANNELS: List<String> = listOf(BDCHAT_DEFAULT_AUTO_JOIN)
 
     private const val LEGACY_BDCHAT_NAME = "BdC Primary"
     private const val LEGACY_BDCHAT_PORT = 9000
@@ -28,6 +31,7 @@ object DefaultServerPresets {
         altNick: String = UserPreferencesSnapshot.DEFAULT_ALT_NICK,
         ident: String = UserPreferencesSnapshot.DEFAULT_IDENT,
         realName: String = UserPreferencesSnapshot.DEFAULT_REAL_NAME,
+        autoJoinChannels: String = BDCHAT_DEFAULT_AUTO_JOIN,
     ): ServerEntity = ServerEntity(
         name = BDCHAT_NAME,
         network = BDCHAT_NETWORK,
@@ -40,6 +44,7 @@ object DefaultServerPresets {
         altNick = altNick,
         ident = ident,
         realName = realName,
+        autoJoinChannels = autoJoinChannels,
     )
 
     fun bdchatAlternate(
@@ -47,6 +52,7 @@ object DefaultServerPresets {
         altNick: String = UserPreferencesSnapshot.DEFAULT_ALT_NICK,
         ident: String = UserPreferencesSnapshot.DEFAULT_IDENT,
         realName: String = UserPreferencesSnapshot.DEFAULT_REAL_NAME,
+        autoJoinChannels: String = BDCHAT_DEFAULT_AUTO_JOIN,
     ): ServerEntity = ServerEntity(
         name = "$BDCHAT_NAME (Alt $BDCHAT_ALT_PLAINTEXT_PORT)",
         network = BDCHAT_NETWORK,
@@ -59,27 +65,34 @@ object DefaultServerPresets {
         altNick = altNick,
         ident = ident,
         realName = realName,
+        autoJoinChannels = autoJoinChannels,
     )
 
     /**
      * Upgrades legacy pre-seeded BDCHAT rows (`BdC Primary`, port `9000`, closed TLS port `6697`,
-     * or `useTls = true`) to the working default `BDCHAT` (`irc.bdchat.com:6667`, plaintext).
+     * `useTls = true`, or—when [fillEmptyAutoJoin] is `true`—an empty auto-join list) to the
+     * working default `BDCHAT` (`irc.bdchat.com:6667`, plaintext, auto-joining `#bangladesh`).
      *
-     * Returns `null` if the server does not need migration (e.g., already on port 6667 or
-     * explicitly configured by the user on alternate plaintext port 7000, or another network).
+     * Preserves user-selected alternate plaintext port `7000`, any existing custom auto-join
+     * channels, and unrelated servers.
      */
-    fun normalizeLegacyBdchatPreset(server: ServerEntity): ServerEntity? {
+    fun normalizeLegacyBdchatPreset(
+        server: ServerEntity,
+        fillEmptyAutoJoin: Boolean = true,
+    ): ServerEntity? {
         if (!server.host.equals(BDCHAT_HOST, ignoreCase = true)) return null
         val hasLegacyName = server.name.equals(LEGACY_BDCHAT_NAME, ignoreCase = true)
         val hasLegacyOrBrokenPort = server.port == LEGACY_BDCHAT_PORT || server.port == CLOSED_TLS_PORT
         val hasBrokenTls = server.useTls
-        if (!hasLegacyName && !hasLegacyOrBrokenPort && !hasBrokenTls) return null
+        val needsDefaultAutoJoin = fillEmptyAutoJoin && server.autoJoinChannels.isBlank()
+        if (!hasLegacyName && !hasLegacyOrBrokenPort && !hasBrokenTls && !needsDefaultAutoJoin) return null
         return server.copy(
-            name = BDCHAT_NAME,
+            name = if (hasLegacyName || server.name.isBlank()) BDCHAT_NAME else server.name,
             network = BDCHAT_NETWORK,
-            port = BDCHAT_PRIMARY_PORT,
+            port = if (hasLegacyOrBrokenPort || hasBrokenTls) BDCHAT_PRIMARY_PORT else server.port,
             useTls = BDCHAT_USE_TLS,
             isDefault = true,
+            autoJoinChannels = server.autoJoinChannels.ifBlank { BDCHAT_DEFAULT_AUTO_JOIN },
         )
     }
 }

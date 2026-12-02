@@ -12,7 +12,7 @@ import org.junit.Test
 class DefaultServerPresetsTest {
 
     @Test
-    fun `bdchatPrimary uses plaintext port 6667 and default V-irc_User identity`() {
+    fun `bdchatPrimary uses plaintext port 6667, V-irc_User identity, and #bangladesh auto-join`() {
         val server = DefaultServerPresets.bdchatPrimary()
 
         assertEquals("BDCHAT", server.name)
@@ -21,6 +21,8 @@ class DefaultServerPresetsTest {
         assertEquals(6667, server.port)
         assertFalse(server.useTls)
         assertTrue(server.isDefault)
+        assertEquals("#bangladesh", server.autoJoinChannels)
+        assertEquals(listOf("#bangladesh"), DefaultServerPresets.BDCHAT_DEFAULT_AUTO_JOIN_CHANNELS)
         assertEquals(UserPreferencesSnapshot.DEFAULT_NICK, server.nick)
         assertEquals(UserPreferencesSnapshot.DEFAULT_ALT_NICK, server.altNick)
         assertEquals(UserPreferencesSnapshot.DEFAULT_IDENT, server.ident)
@@ -28,7 +30,7 @@ class DefaultServerPresetsTest {
     }
 
     @Test
-    fun `bdchatAlternate uses alternate plaintext port 7000`() {
+    fun `bdchatAlternate uses alternate plaintext port 7000 and #bangladesh auto-join`() {
         val alt = DefaultServerPresets.bdchatAlternate()
 
         assertEquals("BDCHAT", alt.network)
@@ -36,11 +38,12 @@ class DefaultServerPresetsTest {
         assertEquals(7000, alt.port)
         assertFalse(alt.useTls)
         assertFalse(alt.isDefault)
+        assertEquals("#bangladesh", alt.autoJoinChannels)
         assertEquals(listOf(6667, 7000), DefaultServerPresets.BDCHAT_PLAINTEXT_PORTS)
     }
 
     @Test
-    fun `normalizeLegacyBdchatPreset upgrades legacy BdC Primary port 9000`() {
+    fun `normalizeLegacyBdchatPreset upgrades legacy BdC Primary port 9000 and preserves custom channels`() {
         val legacy = ServerEntity(
             id = 1L,
             name = "BdC Primary",
@@ -49,7 +52,7 @@ class DefaultServerPresetsTest {
             port = 9000,
             useTls = false,
             isDefault = true,
-            autoJoinChannels = "#bangladesh",
+            autoJoinChannels = "#bangladesh, #friends",
         )
 
         val migrated = DefaultServerPresets.normalizeLegacyBdchatPreset(legacy)
@@ -61,11 +64,11 @@ class DefaultServerPresetsTest {
         assertEquals(6667, migrated.port)
         assertFalse(migrated.useTls)
         assertTrue(migrated.isDefault)
-        assertEquals("#bangladesh", migrated.autoJoinChannels)
+        assertEquals("#bangladesh, #friends", migrated.autoJoinChannels)
     }
 
     @Test
-    fun `normalizeLegacyBdchatPreset fixes closed TLS 6697 BDCHAT entry`() {
+    fun `normalizeLegacyBdchatPreset fixes closed TLS 6697 BDCHAT entry and populates #bangladesh`() {
         val brokenTls = ServerEntity(
             id = 2L,
             name = "BDCHAT",
@@ -74,6 +77,7 @@ class DefaultServerPresetsTest {
             port = 6697,
             useTls = true,
             isDefault = false,
+            autoJoinChannels = "",
         )
 
         val migrated = DefaultServerPresets.normalizeLegacyBdchatPreset(brokenTls)
@@ -82,21 +86,48 @@ class DefaultServerPresetsTest {
         assertEquals(6667, migrated!!.port)
         assertFalse(migrated.useTls)
         assertTrue(migrated.isDefault)
+        assertEquals("#bangladesh", migrated.autoJoinChannels)
+    }
+
+    @Test
+    fun `normalizeLegacyBdchatPreset populates #bangladesh when empty on existing BDCHAT preset`() {
+        val existingEmpty = ServerEntity(
+            id = 3L,
+            name = "BDCHAT",
+            network = "BDCHAT",
+            host = "irc.bdchat.com",
+            port = 6667,
+            useTls = false,
+            isDefault = true,
+            autoJoinChannels = "",
+        )
+
+        val migrated = DefaultServerPresets.normalizeLegacyBdchatPreset(existingEmpty, fillEmptyAutoJoin = true)
+
+        assertNotNull(migrated)
+        assertEquals(6667, migrated!!.port)
+        assertFalse(migrated.useTls)
+        assertEquals("#bangladesh", migrated.autoJoinChannels)
+
+        // Once one-time migration has run, respect user-cleared auto-join list on valid BDCHAT entry
+        assertNull(DefaultServerPresets.normalizeLegacyBdchatPreset(existingEmpty, fillEmptyAutoJoin = false))
     }
 
     @Test
     fun `normalizeLegacyBdchatPreset preserves user-selected plaintext port 7000 and other networks`() {
         val alt7000 = ServerEntity(
-            id = 3L,
+            id = 4L,
             name = "BDCHAT",
             network = "BDCHAT",
             host = "irc.bdchat.com",
             port = 7000,
             useTls = false,
             isDefault = true,
+            autoJoinChannels = "#bangladesh",
         )
+        val alt7000Empty = alt7000.copy(autoJoinChannels = "")
         val otherServer = ServerEntity(
-            id = 4L,
+            id = 5L,
             name = "Libera",
             network = "Libera.Chat",
             host = "irc.libera.chat",
@@ -106,6 +137,10 @@ class DefaultServerPresetsTest {
         )
 
         assertNull(DefaultServerPresets.normalizeLegacyBdchatPreset(alt7000))
+        val altMigrated = DefaultServerPresets.normalizeLegacyBdchatPreset(alt7000Empty, fillEmptyAutoJoin = true)
+        assertNotNull(altMigrated)
+        assertEquals(7000, altMigrated!!.port)
+        assertEquals("#bangladesh", altMigrated.autoJoinChannels)
         assertNull(DefaultServerPresets.normalizeLegacyBdchatPreset(otherServer))
     }
 }

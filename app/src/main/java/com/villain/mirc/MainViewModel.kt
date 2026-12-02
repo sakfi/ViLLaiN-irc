@@ -395,11 +395,20 @@ class MainViewModel @Inject constructor(
                 )
             )
             _selectedServerId.value = insertedId
+            if (!prefs.defaultBdchatAutoJoinSeeded) {
+                appPreferences.markDefaultBdchatAutoJoinSeeded()
+            }
             return
         }
-        val normalized = all.mapNotNull { DefaultServerPresets.normalizeLegacyBdchatPreset(it) }
+        val fillEmptyAutoJoin = !prefs.defaultBdchatAutoJoinSeeded
+        val normalized = all.mapNotNull {
+            DefaultServerPresets.normalizeLegacyBdchatPreset(it, fillEmptyAutoJoin = fillEmptyAutoJoin)
+        }
         if (normalized.isNotEmpty()) {
             serverDao.insertAll(normalized)
+        }
+        if (fillEmptyAutoJoin) {
+            appPreferences.markDefaultBdchatAutoJoinSeeded()
         }
         val effective = all.map { existing ->
             normalized.firstOrNull { it.id == existing.id } ?: existing

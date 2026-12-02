@@ -36,13 +36,14 @@ object StorageModule {
             db.execSQL(
                 """
                 UPDATE servers
-                SET name = '${DefaultServerPresets.BDCHAT_NAME}',
+                SET name = CASE WHEN name = 'BdC Primary' OR name = '' THEN '${DefaultServerPresets.BDCHAT_NAME}' ELSE name END,
                     network = '${DefaultServerPresets.BDCHAT_NETWORK}',
-                    port = ${DefaultServerPresets.BDCHAT_PRIMARY_PORT},
+                    port = CASE WHEN port IN (9000, 6697) OR useTls = 1 THEN ${DefaultServerPresets.BDCHAT_PRIMARY_PORT} ELSE port END,
                     useTls = 0,
-                    isDefault = 1
+                    isDefault = 1,
+                    autoJoinChannels = CASE WHEN TRIM(autoJoinChannels) = '' THEN '${DefaultServerPresets.BDCHAT_DEFAULT_AUTO_JOIN}' ELSE autoJoinChannels END
                 WHERE LOWER(host) = '${DefaultServerPresets.BDCHAT_HOST}'
-                  AND (name = 'BdC Primary' OR port IN (9000, 6697) OR useTls = 1)
+                  AND (name = 'BdC Primary' OR port IN (9000, 6697) OR useTls = 1 OR TRIM(autoJoinChannels) = '')
                 """.trimIndent()
             )
         }
@@ -60,11 +61,11 @@ object StorageModule {
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) {
                     super.onCreate(db)
-                    // Pre-seed default non-sensitive BDCHAT server entry (plaintext port 6667, zero credentials)
+                    // Pre-seed default non-sensitive BDCHAT server entry (plaintext port 6667, #bangladesh auto-join, zero credentials)
                     db.execSQL(
                         """
-                        INSERT INTO servers (name, network, host, port, useTls, isDefault, autoConnect, nick, altNick, ident, realName)
-                        VALUES ('${DefaultServerPresets.BDCHAT_NAME}', '${DefaultServerPresets.BDCHAT_NETWORK}', '${DefaultServerPresets.BDCHAT_HOST}', ${DefaultServerPresets.BDCHAT_PRIMARY_PORT}, 0, 1, 0, '${UserPreferencesSnapshot.DEFAULT_NICK}', '${UserPreferencesSnapshot.DEFAULT_ALT_NICK}', '${UserPreferencesSnapshot.DEFAULT_IDENT}', '${UserPreferencesSnapshot.DEFAULT_REAL_NAME}')
+                        INSERT INTO servers (name, network, host, port, useTls, isDefault, autoConnect, nick, altNick, ident, realName, autoJoinChannels)
+                        VALUES ('${DefaultServerPresets.BDCHAT_NAME}', '${DefaultServerPresets.BDCHAT_NETWORK}', '${DefaultServerPresets.BDCHAT_HOST}', ${DefaultServerPresets.BDCHAT_PRIMARY_PORT}, 0, 1, 0, '${UserPreferencesSnapshot.DEFAULT_NICK}', '${UserPreferencesSnapshot.DEFAULT_ALT_NICK}', '${UserPreferencesSnapshot.DEFAULT_IDENT}', '${UserPreferencesSnapshot.DEFAULT_REAL_NAME}', '${DefaultServerPresets.BDCHAT_DEFAULT_AUTO_JOIN}')
                         """.trimIndent()
                     )
                 }
