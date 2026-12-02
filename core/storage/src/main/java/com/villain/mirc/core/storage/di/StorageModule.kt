@@ -3,6 +3,7 @@ package com.villain.mirc.core.storage.di
 import android.content.Context
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.villain.mirc.core.storage.db.VillainMircDatabase
 import com.villain.mirc.core.storage.db.dao.ChannelDao
@@ -22,6 +23,17 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object StorageModule {
 
+    val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE servers ADD COLUMN autoJoinChannels TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE servers ADD COLUMN autoIdentifyEnabled INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE servers ADD COLUMN identifyMethod TEXT NOT NULL DEFAULT 'NICKSERV'")
+            db.execSQL("ALTER TABLE servers ADD COLUMN identifyAccount TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE servers ADD COLUMN nickServService TEXT NOT NULL DEFAULT 'NickServ'")
+            db.execSQL("ALTER TABLE servers ADD COLUMN identifyDelayMs INTEGER NOT NULL DEFAULT 1200")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): VillainMircDatabase {
@@ -30,6 +42,7 @@ object StorageModule {
             VillainMircDatabase::class.java,
             "villain_mirc.db",
         )
+            .addMigrations(MIGRATION_1_2)
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) {
                     super.onCreate(db)

@@ -23,6 +23,8 @@ import com.villain.mirc.R
 import com.villain.mirc.core.formatting.MircFormatter
 import com.villain.mirc.core.irc.IrcEvent
 import com.villain.mirc.core.irc.IrcEventBus
+import com.villain.mirc.core.irc.client.AutoJoinParser
+import com.villain.mirc.core.irc.client.IdentifyMethod
 import com.villain.mirc.core.irc.client.IrcConnectionManager
 import com.villain.mirc.core.irc.client.IrcCredentialsProvider
 import com.villain.mirc.core.irc.client.IrcServerConfig
@@ -80,6 +82,9 @@ class IrcConnectionService : Service() {
 
         override fun getNickServPassword(network: String, nick: String): String? =
             credentialVault.getNickServPassword(network, nick)
+
+        override fun getServerIdentifyPassword(serverId: Long): String? =
+            credentialVault.getServerIdentifyPassword(serverId)
     }
 
     override fun onCreate() {
@@ -110,6 +115,23 @@ class IrcConnectionService : Service() {
                         val prefs = runCatching { appPreferences.preferencesFlow.first() }.getOrDefault(latestPrefs)
                         latestPrefs = prefs
                         val entity = serverDao.getAll().firstOrNull { it.id == serverId } ?: return@launch
+                        val networkKeyPrefix = "${entity.network.trim().lowercase()}|"
+                        val configuredAutoJoin = AutoJoinParser.parseEntries(entity.autoJoinChannels)
+                        val bookmarkedAutoJoin = prefs.bookmarkedChannels
+                            .asSequence()
+                            .filter { it.startsWith(networkKeyPrefix) }
+                            .filterNot { it in prefs.blacklistedChannels }
+                            .map { it.substringAfter('|') }
+                            .filter { it.startsWith("#") || it.startsWith("&") }
+                            .toList()
+                        val mergedAutoJoin = AutoJoinParser.parseEntries(
+                            configuredAutoJoin.map { it.toDisplayString() } + bookmarkedAutoJoin
+                        )
+                            .filterNot { entry ->
+                                UserPreferencesSnapshot.channelKey(entity.network, entry.channel) in prefs.blacklistedChannels
+                            }
+                            .map { it.toDisplayString() }
+
                         val config = IrcServerConfig(
                             serverId = entity.id,
                             name = entity.name,
@@ -121,13 +143,12 @@ class IrcConnectionService : Service() {
                             altNick = entity.altNick.ifBlank { prefs.defaultAltNick },
                             ident = entity.ident.ifBlank { prefs.defaultIdent },
                             realName = entity.realName.ifBlank { prefs.defaultRealName },
-                            autoJoinChannels = prefs.bookmarkedChannels
-                                .asSequence()
-                                .filter { it.startsWith("${entity.network.trim().lowercase()}|") }
-                                .filterNot { it in prefs.blacklistedChannels }
-                                .map { it.substringAfter('|') }
-                                .filter { it.startsWith("#") || it.startsWith("&") }
-                                .toList(),
+                            autoJoinChannels = mergedAutoJoin,
+                            autoIdentifyEnabled = entity.autoIdentifyEnabled,
+                            identifyMethod = IdentifyMethod.fromStoredName(entity.identifyMethod),
+                            identifyAccount = entity.identifyAccount,
+                            nickServService = entity.nickServService.ifBlank { "NickServ" },
+                            identifyDelayMs = entity.identifyDelayMs.coerceIn(0L, 10_000L),
                             autoReconnect = prefs.autoReconnectEnabled,
                             reconnectInitialDelayMs = prefs.autoReconnectDelaySec * 1_000L,
                             lagPingIntervalMs = prefs.lagPingIntervalSec * 1_000L,

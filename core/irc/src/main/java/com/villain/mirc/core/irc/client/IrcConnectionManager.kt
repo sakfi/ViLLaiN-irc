@@ -24,8 +24,7 @@ class IrcConnectionManager @Inject constructor(
         credentialsProvider: IrcCredentialsProvider,
     ) {
         val existing = clients[config.serverId]
-        if (existing != null) {
-            existing.connect(scope)
+        if (existing != null && existing.isRunning()) {
             return
         }
         val client = IrcConnectionClient(

@@ -48,6 +48,8 @@ import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -55,6 +57,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +69,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -88,6 +92,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -96,6 +101,8 @@ import com.villain.mirc.BuildConfig
 import com.villain.mirc.ImportUiState
 import com.villain.mirc.R
 import com.villain.mirc.core.formatting.MircFormatter
+import com.villain.mirc.core.irc.client.AutoJoinParser
+import com.villain.mirc.core.irc.client.IdentifyMethod
 import com.villain.mirc.core.storage.db.entity.IgnoreRuleEntity
 import com.villain.mirc.core.storage.db.entity.ServerEntity
 import com.villain.mirc.core.storage.db.entity.WhitelistEntity
@@ -174,7 +181,8 @@ data class SettingsCallbacks(
     val onRequestBatteryExemption: () -> Unit,
     val onAddServiceNick: (String) -> Unit,
     val onRemoveServiceNick: (String) -> Unit,
-    val onSaveServer: (ServerEntity) -> Unit,
+    val onSaveServer: (ServerEntity, String?) -> Unit,
+    val onGetServerIdentifyPassword: (Long) -> String,
     val onDeleteServer: (Long) -> Unit,
     val onAddIgnoreRule: (hostmask: String, network: String) -> Unit,
     val onDeleteIgnoreRule: (Long) -> Unit,
@@ -249,6 +257,7 @@ fun SettingsScreen(
     ignores: List<IgnoreRuleEntity>,
     whitelist: List<WhitelistEntity>,
     vaultEntries: List<String>,
+    serverIdsWithPassword: Set<Long>,
     isAway: Boolean,
     batteryOptimizationIgnored: Boolean,
     dccTransferCount: Int,
@@ -352,8 +361,14 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // 1. CONNECTION & NETWORK
-                if (isSectionVisible("connection", "network", "server", "identity", "nick", "reconnect", "rejoin", "kick", "startup", "lag", "ping", "handoff", "dcc")) {
+                if (isSectionVisible("connection", "network", "server", "identity", "nick", "reconnect", "rejoin", "kick", "startup", "lag", "ping", "handoff", "dcc", "autojoin", "auto-join", "channel", "identify", "nickserv", "sasl")) {
                     item(key = "sec_connection") {
+                        val totalAutoJoinCount = remember(servers) {
+                            servers.sumOf { AutoJoinParser.parseEntries(it.autoJoinChannels).size }
+                        }
+                        val autoIdentifyServerCount = remember(servers) {
+                            servers.count { it.autoIdentifyEnabled }
+                        }
                         SettingsCategoryCard(
                             title = "Connection & Network",
                             subtitle = "${servers.size} ${if (servers.size == 1) "server" else "servers"} • Nick: ${prefs.defaultNick} • Lag ping ${prefs.lagPingIntervalSec}s",
@@ -361,10 +376,15 @@ fun SettingsScreen(
                             expanded = isSectionExpanded("connection"),
                             onToggle = { toggleSection("connection") },
                         ) {
-                            if (matches("server", "network", "host", "port", "tls", "ssl")) {
+                            if (matches("server", "network", "host", "port", "tls", "ssl", "autojoin", "auto-join", "identify", "nickserv", "sasl")) {
                                 SettingClickableRow(
                                     title = "Manage Servers & Networks",
-                                    description = "${servers.size} configured (add, edit, TLS, auto-connect)",
+                                    description = "${servers.size} configured (add, edit, TLS, auto-join, auto-identify)",
+                                    onClick = { showServersDialog = true },
+                                )
+                                SettingClickableRow(
+                                    title = "Per-Server Auto-Join & Auto-Identify",
+                                    description = "$totalAutoJoinCount auto-join ${if (totalAutoJoinCount == 1) "channel" else "channels"} • $autoIdentifyServerCount ${if (autoIdentifyServerCount == 1) "server" else "servers"} with Auto-ID",
                                     onClick = { showServersDialog = true },
                                 )
                             }
@@ -1697,7 +1717,9 @@ fun SettingsScreen(
     if (showServersDialog) {
         ServersManagerDialog(
             servers = servers,
+            serverIdsWithPassword = serverIdsWithPassword,
             defaultPrefs = prefs,
+            onLoadIdentifyPassword = callbacks.onGetServerIdentifyPassword,
             onSave = callbacks.onSaveServer,
             onDelete = callbacks.onDeleteServer,
             onDismiss = { showServersDialog = false },
@@ -2066,8 +2088,10 @@ private fun DefaultIdentityDialog(
 @Composable
 private fun ServersManagerDialog(
     servers: List<ServerEntity>,
+    serverIdsWithPassword: Set<Long>,
     defaultPrefs: UserPreferencesSnapshot,
-    onSave: (ServerEntity) -> Unit,
+    onLoadIdentifyPassword: (Long) -> String,
+    onSave: (ServerEntity, String?) -> Unit,
     onDelete: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -2083,6 +2107,25 @@ private fun ServersManagerDialog(
         var autoConnect by remember(current) { mutableStateOf(current.autoConnect) }
         var nick by remember(current) { mutableStateOf(current.nick) }
 
+        // Per-server Auto-Join Channels state
+        var autoJoinText by remember(current) { mutableStateOf(current.autoJoinChannels) }
+        var quickAddChannel by remember(current) { mutableStateOf("") }
+        val parsedAutoJoin = remember(autoJoinText) { AutoJoinParser.parseEntries(autoJoinText) }
+
+        // Per-server Auto-Identify state (password stored exclusively in Keystore)
+        var autoIdentifyEnabled by remember(current) { mutableStateOf(current.autoIdentifyEnabled) }
+        var identifyMethod by remember(current) {
+            mutableStateOf(IdentifyMethod.fromStoredName(current.identifyMethod))
+        }
+        var nickServService by remember(current) {
+            mutableStateOf(current.nickServService.ifBlank { "NickServ" })
+        }
+        var identifyAccount by remember(current) { mutableStateOf(current.identifyAccount) }
+        var identifyPassword by remember(current) {
+            mutableStateOf(if (current.id > 0L) onLoadIdentifyPassword(current.id) else "")
+        }
+        var passwordVisible by remember(current) { mutableStateOf(false) }
+
         AlertDialog(
             onDismissRequest = { editing = null },
             title = { Text(if (current.id == 0L) "Add IRC Server" else "Edit IRC Server") },
@@ -2091,24 +2134,221 @@ private fun ServersManagerDialog(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedTextField(value = network, onValueChange = { network = it }, label = { Text("Network (e.g. Libera)") }, singleLine = true)
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Display Name") }, singleLine = true)
-                    OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text("Host (e.g. irc.libera.chat)") }, singleLine = true)
+                    OutlinedTextField(
+                        value = network,
+                        onValueChange = { network = it },
+                        label = { Text("Network (e.g. BDCHAT)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Display Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = host,
+                        onValueChange = { host = it },
+                        label = { Text("Host (e.g. irc.bdchat.com)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     OutlinedTextField(
                         value = port,
                         onValueChange = { port = it },
                         label = { Text("Port (6697 TLS / 6667 TCP)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(value = nick, onValueChange = { nick = it }, label = { Text("Nickname") }, singleLine = true)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = nick,
+                        onValueChange = { nick = it },
+                        label = { Text("Nickname") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text("Use TLS/SSL")
                         Switch(checked = useTls, onCheckedChange = { useTls = it })
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text("Auto-Connect on Startup")
                         Switch(checked = autoConnect, onCheckedChange = { autoConnect = it })
+                    }
+
+                    // --- Auto-Join Channels ---
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text(
+                        text = "Auto-Join Channels",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    OutlinedTextField(
+                        value = autoJoinText,
+                        onValueChange = { autoJoinText = it },
+                        label = { Text("Auto-Join Channels") },
+                        placeholder = { Text("#bangladesh, #friends, #vip secretkey") },
+                        supportingText = {
+                            Text("Comma-separated, e.g. #bangladesh, #friends, #vip secretkey")
+                        },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = quickAddChannel,
+                            onValueChange = { quickAddChannel = it },
+                            placeholder = { Text("Quick add #channel [key]") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            enabled = quickAddChannel.isNotBlank(),
+                            onClick = {
+                                val combined = AutoJoinParser.parseEntries(
+                                    listOf(autoJoinText, quickAddChannel)
+                                )
+                                autoJoinText = AutoJoinParser.formatEntries(combined)
+                                quickAddChannel = ""
+                            },
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Add channel", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    if (parsedAutoJoin.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            parsedAutoJoin.forEach { entry ->
+                                InputChip(
+                                    selected = false,
+                                    onClick = {
+                                        val remaining = parsedAutoJoin.filterNot {
+                                            it.channel.equals(entry.channel, ignoreCase = true)
+                                        }
+                                        autoJoinText = AutoJoinParser.formatEntries(remaining)
+                                    },
+                                    label = {
+                                        Text(
+                                            text = if (entry.key.isNullOrBlank()) entry.channel else "${entry.channel} (+k)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Remove ${entry.channel}",
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    // --- Auto-Identify on Connect ---
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Auto-Identify on Connect",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "Authenticate via NickServ or SASL PLAIN (Keystore encrypted)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = autoIdentifyEnabled,
+                            onCheckedChange = { autoIdentifyEnabled = it },
+                        )
+                    }
+
+                    AnimatedVisibility(visible = autoIdentifyEnabled) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilterChip(
+                                    selected = identifyMethod == IdentifyMethod.NICKSERV,
+                                    onClick = { identifyMethod = IdentifyMethod.NICKSERV },
+                                    label = { Text("NickServ Identify", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                FilterChip(
+                                    selected = identifyMethod == IdentifyMethod.SASL_PLAIN,
+                                    onClick = { identifyMethod = IdentifyMethod.SASL_PLAIN },
+                                    label = { Text("IRCv3 SASL", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (identifyMethod == IdentifyMethod.NICKSERV) {
+                                OutlinedTextField(
+                                    value = nickServService,
+                                    onValueChange = { nickServService = it },
+                                    label = { Text("Service Nick") },
+                                    placeholder = { Text("NickServ") },
+                                    supportingText = { Text("Default: NickServ (or NS / AuthServ)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            OutlinedTextField(
+                                value = identifyAccount,
+                                onValueChange = { identifyAccount = it },
+                                label = { Text("Account / Nick (Optional)") },
+                                placeholder = { Text("Leave blank to use active nick") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = identifyPassword,
+                                onValueChange = { identifyPassword = it },
+                                label = { Text("Password") },
+                                singleLine = true,
+                                visualTransformation = if (passwordVisible) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                        Icon(
+                                            imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                        )
+                                    }
+                                },
+                                supportingText = { Text("Stored in Android Keystore • Masked in raw logs") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             },
@@ -2116,6 +2356,15 @@ private fun ServersManagerDialog(
                 Button(
                     enabled = host.isNotBlank() && (port.toIntOrNull() in 1..65535),
                     onClick = {
+                        val normalizedAutoJoin = AutoJoinParser.formatEntries(
+                            AutoJoinParser.parseEntries(
+                                if (quickAddChannel.isNotBlank()) {
+                                    listOf(autoJoinText, quickAddChannel)
+                                } else {
+                                    listOf(autoJoinText)
+                                }
+                            )
+                        )
                         onSave(
                             current.copy(
                                 name = name.ifBlank { host.trim() },
@@ -2125,7 +2374,13 @@ private fun ServersManagerDialog(
                                 useTls = useTls,
                                 autoConnect = autoConnect,
                                 nick = nick.ifBlank { defaultPrefs.defaultNick },
-                            )
+                                autoJoinChannels = normalizedAutoJoin,
+                                autoIdentifyEnabled = autoIdentifyEnabled,
+                                identifyMethod = identifyMethod.name,
+                                identifyAccount = identifyAccount.trim(),
+                                nickServService = nickServService.trim().ifBlank { "NickServ" },
+                            ),
+                            identifyPassword,
                         )
                         editing = null
                     },
@@ -2165,6 +2420,13 @@ private fun ServersManagerDialog(
                     Text("Add New Server")
                 }
                 servers.forEach { srv ->
+                    val autoJoinCount = remember(srv.autoJoinChannels) {
+                        AutoJoinParser.parseEntries(srv.autoJoinChannels).size
+                    }
+                    val method = remember(srv.identifyMethod) {
+                        IdentifyMethod.fromStoredName(srv.identifyMethod)
+                    }
+                    val hasSavedPass = srv.id in serverIdsWithPassword
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2172,13 +2434,33 @@ private fun ServersManagerDialog(
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             Text(srv.network, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                             Text(
                                 text = "${srv.host}:${srv.port}${if (srv.useTls) " TLS" else ""}${if (srv.autoConnect) " • Auto" else ""}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (autoJoinCount > 0 || srv.autoIdentifyEnabled) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (autoJoinCount > 0) {
+                                        ServerFeatureBadge(
+                                            text = "Auto-Join ($autoJoinCount ${if (autoJoinCount == 1) "ch" else "chs"})",
+                                        )
+                                    }
+                                    if (srv.autoIdentifyEnabled) {
+                                        val methodTag = if (method == IdentifyMethod.SASL_PLAIN) "SASL" else "NickServ"
+                                        val suffix = if (hasSavedPass) "" else " • No Pass"
+                                        ServerFeatureBadge(text = "Auto-ID ($methodTag$suffix)")
+                                    }
+                                }
+                            }
                         }
                         IconButton(onClick = { onDelete(srv.id) }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete ${srv.network}", tint = MaterialTheme.colorScheme.error)
@@ -2189,6 +2471,21 @@ private fun ServersManagerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
     )
+}
+
+@Composable
+private fun ServerFeatureBadge(text: String) {
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+        shape = MaterialTheme.shapes.extraSmall,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
 }
 
 @Composable

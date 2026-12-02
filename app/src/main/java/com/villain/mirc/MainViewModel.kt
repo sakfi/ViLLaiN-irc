@@ -141,6 +141,9 @@ class MainViewModel @Inject constructor(
     private val _vaultEntries = MutableStateFlow<List<String>>(emptyList())
     val vaultEntries: StateFlow<List<String>> = _vaultEntries.asStateFlow()
 
+    private val _serverIdsWithPassword = MutableStateFlow<Set<Long>>(emptySet())
+    val serverIdsWithPassword: StateFlow<Set<Long>> = _serverIdsWithPassword.asStateFlow()
+
     private val _isAway = MutableStateFlow(false)
     val isAway: StateFlow<Boolean> = _isAway.asStateFlow()
 
@@ -1567,15 +1570,27 @@ class MainViewModel @Inject constructor(
     }
 
     // --- Server / Ignore / Whitelist / Vault Management ---
-    fun saveServer(server: ServerEntity) {
+    fun saveServer(server: ServerEntity, identifyPassword: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            serverDao.insert(server)
+            val insertedId = serverDao.insert(server)
+            val effectiveId = if (server.id > 0L) server.id else insertedId
+            if (identifyPassword != null && effectiveId > 0L) {
+                credentialVault.setServerIdentifyPassword(effectiveId, identifyPassword)
+                refreshVaultEntries()
+            }
         }
+    }
+
+    fun getServerIdentifyPassword(serverId: Long): String {
+        if (serverId <= 0L) return ""
+        return runCatching { credentialVault.getServerIdentifyPassword(serverId).orEmpty() }.getOrDefault("")
     }
 
     fun deleteServer(serverId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             serverDao.deleteById(serverId)
+            credentialVault.removeServerIdentifyPassword(serverId)
+            refreshVaultEntries()
         }
     }
 
@@ -1635,6 +1650,7 @@ class MainViewModel @Inject constructor(
     private fun refreshVaultEntries() {
         viewModelScope.launch(Dispatchers.IO) {
             _vaultEntries.value = runCatching { credentialVault.listEntrySummaries() }.getOrDefault(emptyList())
+            _serverIdsWithPassword.value = runCatching { credentialVault.listServerIdsWithPassword() }.getOrDefault(emptySet())
         }
     }
 

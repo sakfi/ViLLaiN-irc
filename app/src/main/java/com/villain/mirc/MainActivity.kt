@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
             val autoOpNicks by viewModel.autoOpNicks.collectAsStateWithLifecycle()
             val mimicTarget by viewModel.mimicTarget.collectAsStateWithLifecycle()
             val vaultEntries by viewModel.vaultEntries.collectAsStateWithLifecycle()
+            val serverIdsWithPassword by viewModel.serverIdsWithPassword.collectAsStateWithLifecycle()
             val isAway by viewModel.isAway.collectAsStateWithLifecycle()
             val runtimeStates by viewModel.runtimeStates.collectAsStateWithLifecycle()
             val udsConfig by viewModel.udsConfig.collectAsStateWithLifecycle()
@@ -261,6 +262,7 @@ class MainActivity : ComponentActivity() {
                     onAddServiceNick = viewModel::addServiceNick,
                     onRemoveServiceNick = viewModel::removeServiceNick,
                     onSaveServer = viewModel::saveServer,
+                    onGetServerIdentifyPassword = viewModel::getServerIdentifyPassword,
                     onDeleteServer = viewModel::deleteServer,
                     onAddIgnoreRule = viewModel::addIgnoreRule,
                     onDeleteIgnoreRule = viewModel::deleteIgnoreRule,
@@ -296,6 +298,7 @@ class MainActivity : ComponentActivity() {
                     autoOpNicks = autoOpNicks,
                     mimicTarget = mimicTarget,
                     vaultEntries = vaultEntries,
+                    serverIdsWithPassword = serverIdsWithPassword,
                     isAway = isAway,
                     batteryOptimizationIgnored = batteryOptimizationIgnored,
                     runtimeStates = runtimeStates,

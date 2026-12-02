@@ -75,6 +75,36 @@ class CredentialVault @Inject constructor(
         return u to p
     }
 
+    fun setServerIdentifyPassword(serverId: Long, password: String) {
+        if (serverId <= 0L) return
+        if (password.isBlank()) {
+            removeServerIdentifyPassword(serverId)
+        } else {
+            prefs.edit { putString(serverIdentifyPassKey(serverId), password) }
+        }
+    }
+
+    fun getServerIdentifyPassword(serverId: Long): String? {
+        if (serverId <= 0L) return null
+        return prefs.getString(serverIdentifyPassKey(serverId), null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun removeServerIdentifyPassword(serverId: Long) {
+        if (serverId <= 0L) return
+        prefs.edit { remove(serverIdentifyPassKey(serverId)) }
+    }
+
+    fun hasServerIdentifyPassword(serverId: Long): Boolean =
+        !getServerIdentifyPassword(serverId).isNullOrBlank()
+
+    fun listServerIdsWithPassword(): Set<Long> {
+        val keys = runCatching { prefs.all.keys }.getOrDefault(emptySet())
+        return keys.asSequence()
+            .filter { it.startsWith("srv_id:") }
+            .mapNotNull { it.removePrefix("srv_id:").toLongOrNull() }
+            .toSet()
+    }
+
     /**
      * Returns non-sensitive metadata labels for stored vault entries (never returns passwords).
      */
@@ -95,6 +125,10 @@ class CredentialVault @Inject constructor(
                     val net = key.removePrefix("oper_u:")
                     out.add("Oper • $net")
                 }
+                key.startsWith("srv_id:") -> {
+                    val id = key.removePrefix("srv_id:")
+                    out.add("Server Auto-ID • #$id")
+                }
             }
         }
         return out
@@ -111,6 +145,7 @@ class CredentialVault @Inject constructor(
     private fun saslPassKey(network: String) = "sasl_p:${network.lowercase()}"
     private fun operUserKey(network: String) = "oper_u:${network.lowercase()}"
     private fun operPassKey(network: String) = "oper_p:${network.lowercase()}"
+    private fun serverIdentifyPassKey(serverId: Long) = "srv_id:$serverId"
 
     companion object {
         private const val VAULT_FILE_NAME = "villain_mirc_keystore_vault"

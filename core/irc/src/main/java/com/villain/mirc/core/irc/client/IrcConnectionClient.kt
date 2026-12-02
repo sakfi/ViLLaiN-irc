@@ -1,6 +1,5 @@
 package com.villain.mirc.core.irc.client
 
-import android.util.Base64
 import com.villain.mirc.core.irc.IrcEvent
 import com.villain.mirc.core.irc.IrcEventBus
 import com.villain.mirc.core.irc.protocol.IrcCommandBuilder
@@ -20,6 +19,7 @@ import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.readUTF8Line
 import io.ktor.utils.io.writeStringUtf8
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +45,11 @@ data class IrcServerConfig(
     val ident: String,
     val realName: String,
     val autoJoinChannels: List<String> = emptyList(),
+    val autoIdentifyEnabled: Boolean = false,
+    val identifyMethod: IdentifyMethod = IdentifyMethod.NICKSERV,
+    val identifyAccount: String = "",
+    val nickServService: String = "NickServ",
+    val identifyDelayMs: Long = 1_200L,
     val autoReconnect: Boolean = true,
     val reconnectInitialDelayMs: Long = 2_000L,
     val lagPingIntervalMs: Long = 30_000L,
@@ -59,12 +64,14 @@ data class IrcServerConfig(
 interface IrcCredentialsProvider {
     fun getSaslCredentials(network: String): Pair<String, String>?
     fun getNickServPassword(network: String, nick: String): String?
+    fun getServerIdentifyPassword(serverId: Long): String? = null
 }
 
 /**
  * Pure-Kotlin Ktor TCP/TLS IRC client supporting:
  * - IRCv3 CAP LS 302 negotiation + SASL PLAIN
  * - Keystore-backed Auto-ID on 001 welcome & NickServ NOTICE prompts
+ * - Per-server Auto-Join channels (including +k keys & post-identify wait for +R channels)
  * - 60-second PING/PONG lag watchdog
  * - Exponential backoff reconnect (2s -> 4s -> 8s -> 16s -> 30s)
  * - Automatic IAL (/WHO) and IBL (/MODE +b) sync on channel join
@@ -75,11 +82,13 @@ class IrcConnectionClient(
     private val stateTracker: IrcStateTracker,
     private val credentialsProvider: IrcCredentialsProvider,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    internal val customLineSender: (suspend (String) -> Unit)? = null,
 ) {
     companion object {
         private const val CONNECT_TIMEOUT_MS = 15_000L
         private const val LAG_TIMEOUT_MS = 60_000L
         private const val MAX_BACKOFF_MS = 30_000L
+        private const val AUTO_ID_THROTTLE_MS = 5_000L
 
         private val DESIRED_CAPS = setOf(
             "sasl",
@@ -90,19 +99,39 @@ class IrcConnectionClient(
             "server-time",
             "message-tags",
         )
+
+        private val NICKSERV_PROMPT_PATTERNS = listOf(
+            "nickname is registered",
+            "please choose a different nick",
+            "/msg nickserv identify",
+            "identify",
+        )
+
+        private val NICKSERV_CONFIRM_PATTERNS = listOf(
+            "you are now identified",
+            "password accepted",
+            "now recognized",
+            "successfully identified",
+            "you are now logged in",
+        )
     }
 
     private val pacer = TokenBucketFloodPacer()
     private val writeMutex = Mutex()
     private var connectionJob: Job? = null
+    private var autoJoinJob: Job? = null
     private var activeSocket: Socket? = null
     private var writeChannel: ByteWriteChannel? = null
     private var currentNick: String = config.nick
     private var nickAttempt: Int = 0
     private var manualDisconnect: Boolean = false
-    private var autoIdSent: Boolean = false
+    private var lastAutoIdNick: String? = null
+    private var lastAutoIdTimestampMs: Long = 0L
+    private var nickServConfirmed: CompletableDeferred<Unit>? = null
     private val lastActivityMs = AtomicLong(0L)
     private val lastPingSentMs = AtomicLong(0L)
+
+    fun isRunning(): Boolean = connectionJob?.isActive == true
 
     fun connect(scope: CoroutineScope) {
         if (connectionJob?.isActive == true) return
@@ -142,6 +171,8 @@ class IrcConnectionClient(
         manualDisconnect = true
         val effectiveReason = reason.ifBlank { config.quitMessage }
         runCatching { sendRaw(IrcCommandBuilder.quit(effectiveReason), priority = true) }
+        autoJoinJob?.cancel()
+        autoJoinJob = null
         closeActiveSocket()
         connectionJob?.cancel()
         connectionJob = null
@@ -158,20 +189,36 @@ class IrcConnectionClient(
     }
 
     suspend fun sendRaw(line: String, priority: Boolean = false) {
+        val sanitized = line.replace("\r", "").replace("\n", "")
+        val maskedForLog = SaslPlainEncoder.maskSensitiveOutgoingLine(sanitized)
+        val sender = customLineSender
+        if (sender != null) {
+            sender(sanitized)
+            eventBus.emit(IrcEvent.RawLine(config.serverId, IrcEvent.RawLine.Direction.OUT, maskedForLog))
+            return
+        }
         pacer.acquire(priority)
         writeMutex.withLock {
             val ch = writeChannel ?: return
-            val sanitized = line.replace("\r", "").replace("\n", "")
             ch.writeStringUtf8("$sanitized\r\n")
             ch.flush()
-            eventBus.emit(IrcEvent.RawLine(config.serverId, IrcEvent.RawLine.Direction.OUT, sanitized))
+            eventBus.emit(IrcEvent.RawLine(config.serverId, IrcEvent.RawLine.Direction.OUT, maskedForLog))
         }
+    }
+
+    internal suspend fun handleIncomingLineForTest(line: String, sessionScope: CoroutineScope) {
+        val parsed = IrcMessageParser.parse(line) ?: return
+        handleMessage(parsed, sessionScope)
     }
 
     private suspend fun runSingleSession(parentScope: CoroutineScope) {
         currentNick = config.nick
         nickAttempt = 0
-        autoIdSent = false
+        lastAutoIdNick = null
+        lastAutoIdTimestampMs = 0L
+        nickServConfirmed = null
+        autoJoinJob?.cancel()
+        autoJoinJob = null
 
         stateTracker.updateStatus(
             serverId = config.serverId,
@@ -237,16 +284,18 @@ class IrcConnectionClient(
                     lastActivityMs.set(System.currentTimeMillis())
                     eventBus.emit(IrcEvent.RawLine(config.serverId, IrcEvent.RawLine.Direction.IN, line))
                     val parsed = IrcMessageParser.parse(line) ?: continue
-                    handleMessage(parsed)
+                    handleMessage(parsed, parentScope)
                 }
             } finally {
+                autoJoinJob?.cancel()
+                autoJoinJob = null
                 watchdogJob.cancel()
                 closeActiveSocket()
             }
         }
     }
 
-    private suspend fun handleMessage(msg: ParsedIrcMessage) {
+    private suspend fun handleMessage(msg: ParsedIrcMessage, sessionScope: CoroutineScope) {
         when (msg.command) {
             "PING" -> sendRaw(IrcCommandBuilder.pong(msg.trailing), priority = true)
             "PONG" -> {
@@ -268,7 +317,7 @@ class IrcConnectionClient(
             "NICK" -> handleNick(msg)
             "MODE" -> handleMode(msg)
             "TOPIC" -> handleTopic(msg)
-            else -> handleNumeric(msg)
+            else -> handleNumeric(msg, sessionScope)
         }
     }
 
@@ -278,7 +327,10 @@ class IrcConnectionClient(
             "LS" -> {
                 val isMultiline = msg.params.getOrNull(2) == "*"
                 val capList = msg.trailing.split(' ').map { it.substringBefore('=') }
-                val toRequest = capList.filter { it in DESIRED_CAPS }
+                val wantSasl = resolveSaslCredentials() != null
+                val toRequest = capList.filter { cap ->
+                    cap in DESIRED_CAPS && (cap != "sasl" || wantSasl)
+                }
                 if (toRequest.isNotEmpty()) {
                     sendRaw(IrcCommandBuilder.capReq(toRequest), priority = true)
                 } else if (!isMultiline) {
@@ -287,7 +339,7 @@ class IrcConnectionClient(
             }
             "ACK" -> {
                 val acked = msg.trailing.split(' ').toSet()
-                val saslCreds = credentialsProvider.getSaslCredentials(config.network)
+                val saslCreds = resolveSaslCredentials()
                 if ("sasl" in acked && saslCreds != null) {
                     sendRaw(IrcCommandBuilder.authenticate("PLAIN"), priority = true)
                 } else {
@@ -300,25 +352,37 @@ class IrcConnectionClient(
 
     private suspend fun handleAuthenticate(msg: ParsedIrcMessage) {
         if (msg.params.firstOrNull() == "+") {
-            val (user, pass) = credentialsProvider.getSaslCredentials(config.network) ?: run {
+            val (user, pass) = resolveSaslCredentials() ?: run {
                 sendRaw(IrcCommandBuilder.capEnd(), priority = true)
                 return
             }
-            val payload = "\u0000$user\u0000$pass".toByteArray(Charsets.UTF_8)
-            val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
+            val encoded = SaslPlainEncoder.encode(user, pass)
             sendRaw(IrcCommandBuilder.authenticate(encoded), priority = true)
         }
     }
 
-    private suspend fun handleNumeric(msg: ParsedIrcMessage) {
+    private suspend fun handleNumeric(msg: ParsedIrcMessage, sessionScope: CoroutineScope) {
         when (msg.numeric) {
             1 -> { // RPL_WELCOME
                 currentNick = msg.params.firstOrNull() ?: currentNick
                 stateTracker.updateStatus(config.serverId, ConnectionStatus.REGISTERED, nick = currentNick)
                 eventBus.emit(IrcEvent.Registered(config.serverId, currentNick, config.network))
-                attemptAutoIdentify()
-                for (chan in config.autoJoinChannels) {
-                    sendRaw(IrcCommandBuilder.join(chan))
+
+                val identifySent = attemptAutoIdentify(force = false)
+                val entries = AutoJoinParser.parseEntries(config.autoJoinChannels)
+                if (entries.isNotEmpty()) {
+                    val delayMs = config.identifyDelayMs.coerceIn(0L, 10_000L)
+                    if (identifySent && delayMs > 0L) {
+                        val confirmSignal = CompletableDeferred<Unit>()
+                        nickServConfirmed = confirmSignal
+                        autoJoinJob?.cancel()
+                        autoJoinJob = sessionScope.launch {
+                            withTimeoutOrNull(delayMs) { confirmSignal.await() }
+                            executeAutoJoins(entries)
+                        }
+                    } else {
+                        executeAutoJoins(entries)
+                    }
                 }
             }
             5 -> { // RPL_ISUPPORT
@@ -486,7 +550,16 @@ class IrcConnectionClient(
                 }
                 sendRaw(IrcCommandBuilder.nick(currentNick), priority = true)
             }
-            903, 904, 905, 906, 907 -> { // SASL success/fail -> complete CAP negotiation
+            903 -> { // RPL_SASLSUCCESS
+                eventBus.emit(
+                    IrcEvent.SystemNotice(config.serverId, "[SASL] ${msg.trailing.ifBlank { "Authenticated successfully" }}")
+                )
+                sendRaw(IrcCommandBuilder.capEnd(), priority = true)
+            }
+            904, 905, 906, 907 -> { // SASL failure/abort -> complete CAP negotiation
+                eventBus.emit(
+                    IrcEvent.SystemNotice(config.serverId, "[SASL] Authentication failed (${msg.numeric}): ${msg.trailing}")
+                )
                 sendRaw(IrcCommandBuilder.capEnd(), priority = true)
             }
         }
@@ -555,11 +628,16 @@ class IrcConnectionClient(
                 message = msg.trailing,
             )
         )
-        // Keystore-backed V-Auto ID response to NickServ registration prompt
-        if (hm.nick.equals("NickServ", ignoreCase = true) &&
-            msg.trailing.contains("IDENTIFY", ignoreCase = true)
-        ) {
-            attemptAutoIdentify()
+        if (isNickServSender(hm.nick)) {
+            val lowerText = msg.trailing.lowercase()
+            if (NICKSERV_CONFIRM_PATTERNS.any { it in lowerText }) {
+                nickServConfirmed?.complete(Unit)
+                return
+            }
+            val servicePrompt = "/msg ${effectiveNickServService().lowercase()} identify"
+            if (servicePrompt in lowerText || NICKSERV_PROMPT_PATTERNS.any { it in lowerText }) {
+                attemptAutoIdentify(force = true)
+            }
         }
     }
 
@@ -610,7 +688,11 @@ class IrcConnectionClient(
         val oldNick = msg.hostmask?.nick ?: return
         val newNick = msg.params.firstOrNull() ?: return
         val isSelf = oldNick.equals(currentNick, ignoreCase = true)
-        if (isSelf) currentNick = newNick
+        if (isSelf) {
+            currentNick = newNick
+            // Allow mid-session NickServ prompt to re-identify if user reclaims/switches nick
+            lastAutoIdNick = null
+        }
         stateTracker.onNickChange(config.serverId, oldNick, newNick, isSelf)
         eventBus.emit(IrcEvent.NickChange(config.serverId, oldNick, newNick))
     }
@@ -635,11 +717,70 @@ class IrcConnectionClient(
         eventBus.emit(IrcEvent.TopicChange(config.serverId, chan, msg.trailing, setter))
     }
 
-    private suspend fun attemptAutoIdentify() {
-        if (autoIdSent) return
-        val password = credentialsProvider.getNickServPassword(config.network, currentNick) ?: return
-        autoIdSent = true
-        sendRaw(IrcCommandBuilder.privMsg("NickServ", "IDENTIFY $password"), priority = true)
+    private suspend fun executeAutoJoins(entries: List<AutoJoinEntry>) {
+        for (entry in entries) {
+            sendRaw(AutoJoinParser.toJoinCommand(entry))
+        }
+    }
+
+    private fun effectiveNickServService(): String =
+        config.nickServService.trim().ifBlank { "NickServ" }
+
+    private fun isNickServSender(nick: String): Boolean {
+        val configured = effectiveNickServService()
+        return nick.equals(configured, ignoreCase = true) ||
+            nick.equals("NickServ", ignoreCase = true) ||
+            nick.equals("NS", ignoreCase = true) ||
+            nick.equals("AuthServ", ignoreCase = true)
+    }
+
+    private fun resolveSaslCredentials(): Pair<String, String>? {
+        if (config.autoIdentifyEnabled && config.identifyMethod == IdentifyMethod.SASL_PLAIN) {
+            val password = credentialsProvider.getServerIdentifyPassword(config.serverId)
+                ?.takeIf { it.isNotBlank() }
+                ?: credentialsProvider.getSaslCredentials(config.network)?.second?.takeIf { it.isNotBlank() }
+                ?: return null
+            val account = config.identifyAccount.trim().ifBlank { currentNick }
+            return account to password
+        }
+        if (!config.autoIdentifyEnabled) {
+            return credentialsProvider.getSaslCredentials(config.network)
+        }
+        return null
+    }
+
+    private fun resolveNickServPassword(): String? {
+        if (config.autoIdentifyEnabled) {
+            if (config.identifyMethod != IdentifyMethod.NICKSERV) return null
+            return credentialsProvider.getServerIdentifyPassword(config.serverId)
+                ?.takeIf { it.isNotBlank() }
+                ?: credentialsProvider.getNickServPassword(config.network, currentNick)
+                    ?.takeIf { it.isNotBlank() }
+        }
+        // Backward compatibility with legacy Keystore Vault NickServ entries
+        return credentialsProvider.getNickServPassword(config.network, currentNick)
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    private suspend fun attemptAutoIdentify(force: Boolean): Boolean {
+        val now = System.currentTimeMillis()
+        if (!force && lastAutoIdNick.equals(currentNick, ignoreCase = true)) return false
+        if (force &&
+            lastAutoIdNick.equals(currentNick, ignoreCase = true) &&
+            (now - lastAutoIdTimestampMs) < AUTO_ID_THROTTLE_MS
+        ) {
+            return false
+        }
+
+        val password = resolveNickServPassword() ?: return false
+        lastAutoIdNick = currentNick
+        lastAutoIdTimestampMs = now
+
+        val service = effectiveNickServService()
+        val account = config.identifyAccount.trim()
+        val identifyArgs = if (account.isNotEmpty()) "IDENTIFY $account $password" else "IDENTIFY $password"
+        sendRaw(IrcCommandBuilder.privMsg(service, identifyArgs), priority = true)
+        return true
     }
 
     private fun closeActiveSocket() {

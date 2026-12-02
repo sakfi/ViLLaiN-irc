@@ -20,6 +20,12 @@ data class ServerEntity(
     val altNick: String = "V-irc_User2",
     val ident: String = "ViLLaiN_Irc",
     val realName: String = "ViLLaiN Irc Android",
+    @ColumnInfo(defaultValue = "") val autoJoinChannels: String = "",
+    @ColumnInfo(defaultValue = "0") val autoIdentifyEnabled: Boolean = false,
+    @ColumnInfo(defaultValue = "NICKSERV") val identifyMethod: String = "NICKSERV",
+    @ColumnInfo(defaultValue = "") val identifyAccount: String = "",
+    @ColumnInfo(defaultValue = "NickServ") val nickServService: String = "NickServ",
+    @ColumnInfo(defaultValue = "1200") val identifyDelayMs: Long = 1_200L,
 )
 
 @Entity(
