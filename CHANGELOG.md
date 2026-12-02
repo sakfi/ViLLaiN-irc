@@ -2,6 +2,18 @@
 
 All notable changes to **ViLLaiN Irc Android** are documented in this file.
 
+## [v1.0.4] - 2026-12-02
+
+### Added
+- **Automatic BDCHAT Port Fallback (`6667` → `7000` → `9000`):** Starts on `irc.bdchat.com:6667` and automatically cycles to `7000` and `9000` if a port fails or times out.
+- **Side Drawer Exit Button:** Added a clean **Exit** button below **Settings** in the navigation drawer (`VillainShellScreen.kt`) to send `QUIT`, close all active Ktor sockets, stop `IrcConnectionService`, dismiss notifications, and exit cleanly.
+- **Official Website Link:** Added clickable `Website: https://vircbd.vercel.app/` under **Settings → About & Update** (`SettingsScreen.kt`).
+
+### Fixed
+- **IRC Registration & `#bangladesh` Auto-Join:** Fixed pre-registration `PING` cookie replies, `CAP` timeout handling, `433` nick collision recovery, and automatic `#bangladesh` join upon `001` (`RPL_WELCOME`) on `happy.bdchat.com`.
+
+---
+
 ## [v1.0.3] - 2026-12-02
 
 ### Added

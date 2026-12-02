@@ -1627,6 +1627,11 @@ fun SettingsScreen(
                                 value = "https://github.com/sakfi/ViLLaiN-irc",
                                 onClick = { uriHandler.openUri("https://github.com/sakfi/ViLLaiN-irc") },
                             )
+                            DeveloperDetailRow(
+                                label = "Website",
+                                value = "https://vircbd.vercel.app/",
+                                onClick = { uriHandler.openUri("https://vircbd.vercel.app/") },
+                            )
                         }
                     }
                 }
@@ -2158,7 +2163,7 @@ private fun ServersManagerDialog(
                     OutlinedTextField(
                         value = port,
                         onValueChange = { port = it },
-                        label = { Text("Port (6667 / 7000 TCP • 6697 TLS)") },
+                        label = { Text("Port (6667 / 7000 / 9000 TCP • 6697 TLS)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),

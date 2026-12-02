@@ -76,6 +76,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -509,6 +511,16 @@ class MainViewModel @Inject constructor(
                             bufferName = targetBufferFor(sid),
                             sender = event.senderNick,
                             content = "-${event.senderNick}- ${event.message}",
+                            type = "NOTICE",
+                            ts = event.timestampMillis,
+                        )
+                    }
+                    is IrcEvent.Connecting -> {
+                        appendLine(
+                            serverId = sid,
+                            bufferName = targetBufferFor(sid),
+                            sender = "SERVER",
+                            content = "*** Connecting to ${event.host}:${event.port}${if (event.useTls) " (TLS)" else ""}...",
                             type = "NOTICE",
                             ts = event.timestampMillis,
                         )
@@ -1763,6 +1775,25 @@ class MainViewModel @Inject constructor(
     }
 
     fun disconnectServer(serverId: Long) = IrcConnectionService.startDisconnect(appContext, serverId)
+
+    /**
+     * Cleanly quits all active IRC connections, closes Ktor sockets, flushes pending logs,
+     * stops the foreground service and persistent notification, and invokes [onReadyToExit].
+     */
+    fun shutdownAndExit(onReadyToExit: () -> Unit) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    withTimeoutOrNull(1_500L) {
+                        ircConnectionManager.disconnectAll("ViLLaiN Irc Android")
+                    }
+                }
+                runCatching { batchedMessageLogger.flushNow() }
+                IrcConnectionService.stopNow(appContext)
+            }
+            onReadyToExit()
+        }
+    }
 
     fun importMircFolder(treeUri: Uri) {
         viewModelScope.launch {

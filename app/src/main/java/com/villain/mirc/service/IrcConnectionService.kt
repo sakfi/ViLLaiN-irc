@@ -32,6 +32,7 @@ import com.villain.mirc.core.irc.dcc.DccTransferManager
 import com.villain.mirc.core.irc.state.ConnectionStatus
 import com.villain.mirc.core.irc.state.IrcStateTracker
 import com.villain.mirc.core.scripting.DefenseCoordinator
+import com.villain.mirc.core.storage.db.DefaultServerPresets
 import com.villain.mirc.core.storage.db.dao.ServerDao
 import com.villain.mirc.core.storage.db.entity.ChatMessageEntity
 import com.villain.mirc.core.storage.logging.BatchedMessageLogger
@@ -132,6 +133,14 @@ class IrcConnectionService : Service() {
                             }
                             .map { it.toDisplayString() }
 
+                        val resolvedFallbackPorts = entity.resolvedFallbackPorts().let { ports ->
+                            if (entity.host.equals(DefaultServerPresets.BDCHAT_HOST, ignoreCase = true) && ports.size <= 1) {
+                                (ports + DefaultServerPresets.BDCHAT_FALLBACK_PORTS).distinct()
+                            } else {
+                                ports
+                            }
+                        }
+
                         val config = IrcServerConfig(
                             serverId = entity.id,
                             name = entity.name,
@@ -143,6 +152,7 @@ class IrcConnectionService : Service() {
                             altNick = entity.altNick.ifBlank { prefs.defaultAltNick },
                             ident = entity.ident.ifBlank { prefs.defaultIdent },
                             realName = entity.realName.ifBlank { prefs.defaultRealName },
+                            fallbackPorts = resolvedFallbackPorts,
                             autoJoinChannels = mergedAutoJoin,
                             autoIdentifyEnabled = entity.autoIdentifyEnabled,
                             identifyMethod = IdentifyMethod.fromStoredName(entity.identifyMethod),
@@ -195,8 +205,10 @@ class IrcConnectionService : Service() {
         dccTransferManager.stop()
         defenseCoordinator.stop()
         batchedMessageLogger.stop()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
         serviceScope.cancel()
-        val quitMsg = latestPrefs.quitMessage.ifBlank { "Service stopped" }
+        val quitMsg = latestPrefs.quitMessage.ifBlank { "ViLLaiN Irc Android" }
         CoroutineScope(Dispatchers.IO + NonCancellable).launch {
             runCatching { connectionManager.disconnectAll(quitMsg) }
             runCatching { batchedMessageLogger.flushNow() }
@@ -484,6 +496,15 @@ class IrcConnectionService : Service() {
                 putExtra(EXTRA_SERVER_ID, serverId)
             }
             runCatching { context.startService(intent) }
+        }
+
+        fun stopNow(context: Context) {
+            runCatching {
+                context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+            }
+            runCatching {
+                context.stopService(Intent(context, IrcConnectionService::class.java))
+            }
         }
     }
 }

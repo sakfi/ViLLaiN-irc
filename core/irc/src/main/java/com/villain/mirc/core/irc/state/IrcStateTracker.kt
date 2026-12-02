@@ -93,6 +93,7 @@ data class ServerRuntimeState(
     val networkName: String = "",
     val currentNick: String = "",
     val status: ConnectionStatus = ConnectionStatus.DISCONNECTED,
+    val activePort: Int? = null,
     val lagMs: Long? = null,
     val modesPerLine: Int = 4,
     val isIrcOp: Boolean = false,
@@ -110,13 +111,20 @@ class IrcStateTracker @Inject constructor() {
     private val _servers = MutableStateFlow<Map<Long, ServerRuntimeState>>(emptyMap())
     val servers: StateFlow<Map<Long, ServerRuntimeState>> = _servers.asStateFlow()
 
-    fun updateStatus(serverId: Long, status: ConnectionStatus, networkName: String? = null, nick: String? = null) {
+    fun updateStatus(
+        serverId: Long,
+        status: ConnectionStatus,
+        networkName: String? = null,
+        nick: String? = null,
+        activePort: Int? = null,
+    ) {
         updateServer(serverId) { cur ->
             val reset = status == ConnectionStatus.DISCONNECTED
             cur.copy(
                 status = status,
                 networkName = networkName ?: cur.networkName,
                 currentNick = nick ?: cur.currentNick,
+                activePort = if (reset) null else (activePort ?: cur.activePort),
                 channels = if (reset) emptyMap() else cur.channels,
                 lagMs = if (reset) null else cur.lagMs,
                 isIrcOp = if (reset) false else cur.isIrcOp,

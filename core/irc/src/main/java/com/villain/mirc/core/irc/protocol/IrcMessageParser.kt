@@ -142,6 +142,10 @@ object IrcCommandBuilder {
     fun capLs302() = "CAP LS 302"
     fun capReq(caps: Collection<String>) = "CAP REQ :${caps.joinToString(" ")}"
     fun capEnd() = "CAP END"
+    fun pass(password: String): String {
+        val safe = sanitize(password)
+        return if (safe.contains(' ') || safe.startsWith(':')) "PASS :$safe" else "PASS $safe"
+    }
     fun authenticate(payload: String) = "AUTHENTICATE $payload"
     fun nick(nick: String) = "NICK ${sanitize(nick)}"
     fun user(ident: String, realName: String): String {
@@ -149,7 +153,14 @@ object IrcCommandBuilder {
         val safeRealName = sanitize(realName).trim().ifBlank { "ViLLaiN Irc Android" }
         return "USER $safeIdent 0 * :$safeRealName"
     }
-    fun pong(token: String) = "PONG :${sanitize(token)}"
+    fun pong(token: String): String {
+        val safe = sanitize(token)
+        return when {
+            safe.isEmpty() -> "PONG"
+            safe.contains(' ') || safe.startsWith(':') -> "PONG :$safe"
+            else -> "PONG $safe"
+        }
+    }
     fun ping(token: String) = "PING :${sanitize(token)}"
     fun join(channel: String, key: String? = null) =
         if (key.isNullOrBlank()) "JOIN ${sanitize(channel)}" else "JOIN ${sanitize(channel)} ${sanitize(key)}"

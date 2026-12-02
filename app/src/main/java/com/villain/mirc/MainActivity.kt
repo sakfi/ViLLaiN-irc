@@ -32,6 +32,7 @@ import com.villain.mirc.ui.VillainShellScreen
 import com.villain.mirc.ui.theme.VillainMircTheme
 import com.villain.mirc.update.UpdateState
 import dagger.hilt.android.AndroidEntryPoint
+import kotlin.system.exitProcess
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -358,6 +359,12 @@ class MainActivity : ComponentActivity() {
                     onDownloadUpdate = viewModel::downloadUpdate,
                     onInstallUpdate = launchApkInstaller,
                     onDismissUpdatePopup = viewModel::dismissStartupUpdatePopup,
+                    onExitApp = {
+                        viewModel.shutdownAndExit {
+                            finishAffinity()
+                            exitProcess(0)
+                        }
+                    },
                 )
             }
         }

@@ -34,7 +34,7 @@ import com.villain.mirc.core.storage.db.entity.WhitelistEntity
         BanLogEntity::class,
         ThreatScoreEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class VillainMircDatabase : RoomDatabase() {

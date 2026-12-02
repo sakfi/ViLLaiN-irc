@@ -12,7 +12,7 @@ import org.junit.Test
 class DefaultServerPresetsTest {
 
     @Test
-    fun `bdchatPrimary uses plaintext port 6667, V-irc_User identity, and #bangladesh auto-join`() {
+    fun `bdchatPrimary uses plaintext port 6667, 6667-7000-9000 fallback ports, V-irc_User identity, and #bangladesh auto-join`() {
         val server = DefaultServerPresets.bdchatPrimary()
 
         assertEquals("BDCHAT", server.name)
@@ -22,6 +22,9 @@ class DefaultServerPresetsTest {
         assertFalse(server.useTls)
         assertTrue(server.isDefault)
         assertEquals("#bangladesh", server.autoJoinChannels)
+        assertEquals("6667,7000,9000", server.fallbackPorts)
+        assertEquals(listOf(6667, 7000, 9000), server.resolvedFallbackPorts())
+        assertEquals(listOf(6667, 7000, 9000), DefaultServerPresets.BDCHAT_FALLBACK_PORTS)
         assertEquals(listOf("#bangladesh"), DefaultServerPresets.BDCHAT_DEFAULT_AUTO_JOIN_CHANNELS)
         assertEquals(UserPreferencesSnapshot.DEFAULT_NICK, server.nick)
         assertEquals(UserPreferencesSnapshot.DEFAULT_ALT_NICK, server.altNick)
@@ -39,7 +42,8 @@ class DefaultServerPresetsTest {
         assertFalse(alt.useTls)
         assertFalse(alt.isDefault)
         assertEquals("#bangladesh", alt.autoJoinChannels)
-        assertEquals(listOf(6667, 7000), DefaultServerPresets.BDCHAT_PLAINTEXT_PORTS)
+        assertEquals(listOf(7000, 6667, 9000), alt.resolvedFallbackPorts())
+        assertEquals(listOf(6667, 7000, 9000), DefaultServerPresets.BDCHAT_PLAINTEXT_PORTS)
     }
 
     @Test
@@ -65,6 +69,7 @@ class DefaultServerPresetsTest {
         assertFalse(migrated.useTls)
         assertTrue(migrated.isDefault)
         assertEquals("#bangladesh, #friends", migrated.autoJoinChannels)
+        assertEquals("6667,7000,9000", migrated.fallbackPorts)
     }
 
     @Test
@@ -87,6 +92,7 @@ class DefaultServerPresetsTest {
         assertFalse(migrated.useTls)
         assertTrue(migrated.isDefault)
         assertEquals("#bangladesh", migrated.autoJoinChannels)
+        assertEquals("6667,7000,9000", migrated.fallbackPorts)
     }
 
     @Test
@@ -100,6 +106,7 @@ class DefaultServerPresetsTest {
             useTls = false,
             isDefault = true,
             autoJoinChannels = "",
+            fallbackPorts = "6667,7000,9000",
         )
 
         val migrated = DefaultServerPresets.normalizeLegacyBdchatPreset(existingEmpty, fillEmptyAutoJoin = true)
@@ -124,8 +131,9 @@ class DefaultServerPresetsTest {
             useTls = false,
             isDefault = true,
             autoJoinChannels = "#bangladesh",
+            fallbackPorts = "6667,7000,9000",
         )
-        val alt7000Empty = alt7000.copy(autoJoinChannels = "")
+        val alt7000Empty = alt7000.copy(autoJoinChannels = "", fallbackPorts = "")
         val otherServer = ServerEntity(
             id = 5L,
             name = "Libera",
@@ -141,6 +149,7 @@ class DefaultServerPresetsTest {
         assertNotNull(altMigrated)
         assertEquals(7000, altMigrated!!.port)
         assertEquals("#bangladesh", altMigrated.autoJoinChannels)
+        assertEquals("6667,7000,9000", altMigrated.fallbackPorts)
         assertNull(DefaultServerPresets.normalizeLegacyBdchatPreset(otherServer))
     }
 }

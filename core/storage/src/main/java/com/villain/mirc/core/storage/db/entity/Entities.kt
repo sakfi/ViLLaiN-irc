@@ -26,7 +26,18 @@ data class ServerEntity(
     @ColumnInfo(defaultValue = "") val identifyAccount: String = "",
     @ColumnInfo(defaultValue = "NickServ") val nickServService: String = "NickServ",
     @ColumnInfo(defaultValue = "1200") val identifyDelayMs: Long = 1_200L,
-)
+    @ColumnInfo(defaultValue = "") val fallbackPorts: String = "",
+) {
+    fun resolvedFallbackPorts(): List<Int> {
+        val ports = LinkedHashSet<Int>()
+        if (port in 1..65535) ports.add(port)
+        fallbackPorts.split(',', ';', ' ')
+            .mapNotNull { it.trim().toIntOrNull() }
+            .filter { it in 1..65535 }
+            .forEach { ports.add(it) }
+        return ports.toList()
+    }
+}
 
 @Entity(
     tableName = "channels",

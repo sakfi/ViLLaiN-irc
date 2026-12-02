@@ -31,6 +31,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 data class IrcServerConfig(
@@ -44,6 +45,8 @@ data class IrcServerConfig(
     val altNick: String,
     val ident: String,
     val realName: String,
+    val fallbackPorts: List<Int> = emptyList(),
+    val serverPassword: String? = null,
     val autoJoinChannels: List<String> = emptyList(),
     val autoIdentifyEnabled: Boolean = false,
     val identifyMethod: IdentifyMethod = IdentifyMethod.NICKSERV,
@@ -55,8 +58,21 @@ data class IrcServerConfig(
     val lagPingIntervalMs: Long = 30_000L,
     val autoRejoinOnKick: Boolean = false,
     val ctcpVersionReply: String = "ViLLaiN mIRC Android",
-    val quitMessage: String = "ViLLaiN mIRC Android",
-)
+    val quitMessage: String = "ViLLaiN Irc Android",
+) {
+    /**
+     * Ordered, deduplicated sequence of ports to attempt (primary [port] first, followed by
+     * any additional valid [fallbackPorts]).
+     */
+    fun orderedPorts(): List<Int> {
+        val ordered = LinkedHashSet<Int>()
+        if (port in 1..65535) ordered.add(port)
+        for (p in fallbackPorts) {
+            if (p in 1..65535) ordered.add(p)
+        }
+        return if (ordered.isEmpty()) listOf(6667) else ordered.toList()
+    }
+}
 
 /**
  * Abstraction over Android Keystore [CredentialVault] so :core:irc stays decoupled from Android Context.
@@ -69,10 +85,12 @@ interface IrcCredentialsProvider {
 
 /**
  * Pure-Kotlin Ktor TCP/TLS IRC client supporting:
- * - IRCv3 CAP LS 302 negotiation + SASL PLAIN
+ * - Sequential port fallback (e.g., 6667 -> 7000 -> 9000) with immediate retry and backoff after full cycle
+ * - Non-blocking IRCv3 CAP LS 302 negotiation (with 2s timeout for legacy IRCds) + SASL PLAIN
+ * - Immediate pre-001 PING -> PONG replies and 433 nick-collision recovery
  * - Keystore-backed Auto-ID on 001 welcome & NickServ NOTICE prompts
  * - Per-server Auto-Join channels (including +k keys & post-identify wait for +R channels)
- * - 60-second PING/PONG lag watchdog
+ * - 15s registration timeout & 60s PING/PONG lag watchdog
  * - Exponential backoff reconnect (2s -> 4s -> 8s -> 16s -> 30s)
  * - Automatic IAL (/WHO) and IBL (/MODE +b) sync on channel join
  */
@@ -83,9 +101,18 @@ class IrcConnectionClient(
     private val credentialsProvider: IrcCredentialsProvider,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     internal val customLineSender: (suspend (String) -> Unit)? = null,
+    internal val customSessionRunner: (suspend (port: Int, sessionScope: CoroutineScope) -> SessionAttemptOutcome)? = null,
+    internal val delayFn: suspend (Long) -> Unit = { delay(it) },
 ) {
+    data class SessionAttemptOutcome(
+        val registered: Boolean,
+        val error: Throwable? = null,
+    )
+
     companion object {
-        private const val CONNECT_TIMEOUT_MS = 15_000L
+        internal const val CONNECT_TIMEOUT_MS = 15_000L
+        internal const val REGISTRATION_TIMEOUT_MS = 15_000L
+        internal const val CAP_TIMEOUT_MS = 2_000L
         private const val LAG_TIMEOUT_MS = 60_000L
         private const val MAX_BACKOFF_MS = 30_000L
         private const val AUTO_ID_THROTTLE_MS = 5_000L
@@ -116,48 +143,122 @@ class IrcConnectionClient(
         )
     }
 
+    private val portSequence: List<Int> = config.orderedPorts()
     private val pacer = TokenBucketFloodPacer()
     private val writeMutex = Mutex()
     private var connectionJob: Job? = null
     private var autoJoinJob: Job? = null
+    private var capTimeoutJob: Job? = null
+    private var registrationTimeoutJob: Job? = null
     private var activeSocket: Socket? = null
     private var writeChannel: ByteWriteChannel? = null
     private var currentNick: String = config.nick
     private var nickAttempt: Int = 0
-    private var manualDisconnect: Boolean = false
+    private var portIndex: Int = 0
+    private var currentSessionPort: Int = portSequence.first()
+    @Volatile private var manualDisconnect: Boolean = false
+    @Volatile private var registeredThisSession: Boolean = false
+    @Volatile private var capResponded: Boolean = false
+    private val capEnded = AtomicBoolean(false)
+    @Volatile private var lastServerError: String? = null
     private var lastAutoIdNick: String? = null
     private var lastAutoIdTimestampMs: Long = 0L
     private var nickServConfirmed: CompletableDeferred<Unit>? = null
     private val lastActivityMs = AtomicLong(0L)
     private val lastPingSentMs = AtomicLong(0L)
 
+    internal val currentPortIndexForTest: Int
+        get() = portIndex
+
     fun isRunning(): Boolean = connectionJob?.isActive == true
 
     fun connect(scope: CoroutineScope) {
         if (connectionJob?.isActive == true) return
         manualDisconnect = false
+        portIndex = 0
         connectionJob = scope.launch(ioDispatcher) {
             val initialBackoff = config.reconnectInitialDelayMs.coerceIn(1_000L, MAX_BACKOFF_MS)
             var backoffMs = initialBackoff
             while (isActive && !manualDisconnect) {
+                val targetPort = portSequence[portIndex]
+                currentSessionPort = targetPort
+                registeredThisSession = false
+                lastServerError = null
                 try {
-                    runSingleSession(this)
+                    val testRunner = customSessionRunner
+                    if (testRunner != null) {
+                        val outcome = testRunner(targetPort, this)
+                        if (outcome.registered) {
+                            registeredThisSession = true
+                            portIndex = 0
+                            backoffMs = initialBackoff
+                        }
+                        if (outcome.error != null) {
+                            throw outcome.error
+                        }
+                    } else {
+                        runSingleSession(this, targetPort)
+                    }
+
+                    if (manualDisconnect) break
+
+                    if (!registeredThisSession) {
+                        throw IOException(
+                            lastServerError ?: "Connection closed on port $targetPort before registration (001)"
+                        )
+                    }
+
+                    // Previously registered session ended cleanly (EOF) -> reconnect from primary port
+                    portIndex = 0
                     backoffMs = initialBackoff
-                    if (!config.autoReconnect) break
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
                     val willRetry = !manualDisconnect && config.autoReconnect
                     stateTracker.updateStatus(config.serverId, ConnectionStatus.DISCONNECTED)
                     eventBus.emit(
                         IrcEvent.Disconnected(
                             serverId = config.serverId,
-                            reason = e.message ?: e::class.java.simpleName,
+                            reason = lastServerError ?: "Connection closed by remote host",
                             willReconnect = willRetry,
                         )
                     )
                     if (willRetry) {
-                        delay(backoffMs)
+                        delayFn(backoffMs)
+                        backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
+                    } else {
+                        break
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    if (manualDisconnect) break
+
+                    val hasNextFallbackPort = !registeredThisSession && (portIndex + 1 < portSequence.size)
+                    if (hasNextFallbackPort) {
+                        val failedPort = portSequence[portIndex]
+                        val nextPort = portSequence[portIndex + 1]
+                        portIndex++
+                        eventBus.emit(
+                            IrcEvent.SystemNotice(
+                                config.serverId,
+                                "Port $failedPort failed, falling back to port $nextPort...",
+                            )
+                        )
+                        // Immediately retry the next fallback port with zero backoff delay
+                        continue
+                    }
+
+                    val willRetry = !manualDisconnect && config.autoReconnect
+                    stateTracker.updateStatus(config.serverId, ConnectionStatus.DISCONNECTED)
+                    eventBus.emit(
+                        IrcEvent.Disconnected(
+                            serverId = config.serverId,
+                            reason = lastServerError ?: e.message ?: e::class.java.simpleName,
+                            willReconnect = willRetry,
+                        )
+                    )
+                    if (willRetry) {
+                        // All fallback ports exhausted (or post-registration failure): backoff & cycle back to primary port
+                        portIndex = 0
+                        delayFn(backoffMs)
                         backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
                     } else {
                         break
@@ -171,8 +272,7 @@ class IrcConnectionClient(
         manualDisconnect = true
         val effectiveReason = reason.ifBlank { config.quitMessage }
         runCatching { sendRaw(IrcCommandBuilder.quit(effectiveReason), priority = true) }
-        autoJoinJob?.cancel()
-        autoJoinJob = null
+        cancelSessionJobs()
         closeActiveSocket()
         connectionJob?.cancel()
         connectionJob = null
@@ -211,26 +311,57 @@ class IrcConnectionClient(
         handleMessage(parsed, sessionScope)
     }
 
-    private suspend fun runSingleSession(parentScope: CoroutineScope) {
+    internal suspend fun sendInitialRegistration(sessionScope: CoroutineScope) {
+        capResponded = false
+        capEnded.set(false)
+        sendRaw(IrcCommandBuilder.capLs302(), priority = true)
+        val serverPass = config.serverPassword?.takeIf { it.isNotBlank() }
+        if (serverPass != null) {
+            sendRaw(IrcCommandBuilder.pass(serverPass), priority = true)
+        }
+        sendRaw(IrcCommandBuilder.nick(currentNick), priority = true)
+        sendRaw(IrcCommandBuilder.user(config.ident, config.realName), priority = true)
+
+        // 2-second CAP timeout so legacy IRCds that ignore CAP LS never stall registration
+        capTimeoutJob?.cancel()
+        capTimeoutJob = sessionScope.launch(ioDispatcher) {
+            delayFn(CAP_TIMEOUT_MS)
+            if (!capResponded && !registeredThisSession && !manualDisconnect) {
+                sendCapEndOnce()
+            }
+        }
+    }
+
+    private suspend fun sendCapEndOnce() {
+        if (capEnded.compareAndSet(false, true)) {
+            capTimeoutJob?.cancel()
+            capTimeoutJob = null
+            runCatching { sendRaw(IrcCommandBuilder.capEnd(), priority = true) }
+        }
+    }
+
+    private suspend fun runSingleSession(parentScope: CoroutineScope, port: Int) {
         currentNick = config.nick
         nickAttempt = 0
         lastAutoIdNick = null
         lastAutoIdTimestampMs = 0L
         nickServConfirmed = null
-        autoJoinJob?.cancel()
-        autoJoinJob = null
+        registeredThisSession = false
+        lastServerError = null
+        cancelSessionJobs()
 
         stateTracker.updateStatus(
             serverId = config.serverId,
             status = ConnectionStatus.CONNECTING,
             networkName = config.network,
             nick = currentNick,
+            activePort = port,
         )
-        eventBus.emit(IrcEvent.Connecting(config.serverId, config.host, config.port, config.useTls))
+        eventBus.emit(IrcEvent.Connecting(config.serverId, config.host, port, config.useTls))
 
         SelectorManager(ioDispatcher).use { selector ->
             val socket = withTimeoutOrNull(CONNECT_TIMEOUT_MS) {
-                val rawSocket = aSocket(selector).tcp().connect(config.host, config.port) {
+                val rawSocket = aSocket(selector).tcp().connect(config.host, port) {
                     keepAlive = true
                 }
                 if (config.useTls) {
@@ -240,27 +371,40 @@ class IrcConnectionClient(
                 } else {
                     rawSocket
                 }
-            } ?: throw IOException("Connection to ${config.host}:${config.port} timed out after ${CONNECT_TIMEOUT_MS}ms")
+            } ?: throw IOException("Connection to ${config.host}:$port timed out after ${CONNECT_TIMEOUT_MS}ms")
 
             activeSocket = socket
             val readChannel = socket.openReadChannel()
             writeChannel = socket.openWriteChannel(autoFlush = false)
             lastActivityMs.set(System.currentTimeMillis())
 
-            stateTracker.updateStatus(config.serverId, ConnectionStatus.CONNECTED)
+            stateTracker.updateStatus(
+                serverId = config.serverId,
+                status = ConnectionStatus.CONNECTED,
+                networkName = config.network,
+                nick = currentNick,
+                activePort = port,
+            )
             eventBus.emit(IrcEvent.Connected(config.serverId, config.name))
 
-            // Start IRCv3 CAP negotiation + NICK/USER registration
-            sendRaw(IrcCommandBuilder.capLs302(), priority = true)
-            sendRaw(IrcCommandBuilder.nick(currentNick), priority = true)
-            sendRaw(IrcCommandBuilder.user(config.ident, config.realName), priority = true)
+            // Start 15-second registration timeout watchdog for 001 (RPL_WELCOME)
+            registrationTimeoutJob = parentScope.launch(ioDispatcher) {
+                delayFn(REGISTRATION_TIMEOUT_MS)
+                if (!registeredThisSession && !manualDisconnect) {
+                    lastServerError = "Registration timed out on port $port after ${REGISTRATION_TIMEOUT_MS / 1000}s"
+                    closeActiveSocket()
+                }
+            }
+
+            // Immediately send CAP LS 302, PASS (if configured), NICK, and USER without blocking on CAP
+            sendInitialRegistration(parentScope)
 
             // Configurable PING/PONG lag watchdog
             val pingIntervalMs = config.lagPingIntervalMs.coerceIn(10_000L, 300_000L)
             val lagTimeoutMs = (pingIntervalMs * 2).coerceAtLeast(LAG_TIMEOUT_MS)
             val watchdogJob = parentScope.launch(ioDispatcher) {
                 while (isActive) {
-                    delay(pingIntervalMs)
+                    delayFn(pingIntervalMs)
                     val idleMs = System.currentTimeMillis() - lastActivityMs.get()
                     if (idleMs >= lagTimeoutMs) {
                         eventBus.emit(
@@ -287,17 +431,28 @@ class IrcConnectionClient(
                     handleMessage(parsed, parentScope)
                 }
             } finally {
-                autoJoinJob?.cancel()
-                autoJoinJob = null
+                cancelSessionJobs()
                 watchdogJob.cancel()
                 closeActiveSocket()
             }
         }
     }
 
+    private fun cancelSessionJobs() {
+        autoJoinJob?.cancel()
+        autoJoinJob = null
+        capTimeoutJob?.cancel()
+        capTimeoutJob = null
+        registrationTimeoutJob?.cancel()
+        registrationTimeoutJob = null
+    }
+
     private suspend fun handleMessage(msg: ParsedIrcMessage, sessionScope: CoroutineScope) {
         when (msg.command) {
-            "PING" -> sendRaw(IrcCommandBuilder.pong(msg.trailing), priority = true)
+            "PING" -> {
+                val payload = msg.trailing.ifBlank { msg.params.joinToString(" ") }
+                sendRaw(IrcCommandBuilder.pong(payload), priority = true)
+            }
             "PONG" -> {
                 val sent = lastPingSentMs.getAndSet(0L)
                 if (sent > 0L) {
@@ -305,6 +460,14 @@ class IrcConnectionClient(
                     stateTracker.updateLag(config.serverId, lag)
                     eventBus.emit(IrcEvent.LagUpdate(config.serverId, lag))
                 }
+            }
+            "ERROR" -> {
+                val detail = msg.trailing.ifBlank { msg.params.joinToString(" ") }
+                    .ifBlank { "Closing Link" }
+                val errorLine = "ERROR :$detail"
+                lastServerError = errorLine
+                eventBus.emit(IrcEvent.SystemNotice(config.serverId, errorLine))
+                closeActiveSocket()
             }
             "CAP" -> handleCap(msg)
             "AUTHENTICATE" -> handleAuthenticate(msg)
@@ -322,6 +485,9 @@ class IrcConnectionClient(
     }
 
     private suspend fun handleCap(msg: ParsedIrcMessage) {
+        capResponded = true
+        capTimeoutJob?.cancel()
+        capTimeoutJob = null
         val subCmd = msg.params.getOrNull(1)?.uppercase() ?: return
         when (subCmd) {
             "LS" -> {
@@ -334,7 +500,7 @@ class IrcConnectionClient(
                 if (toRequest.isNotEmpty()) {
                     sendRaw(IrcCommandBuilder.capReq(toRequest), priority = true)
                 } else if (!isMultiline) {
-                    sendRaw(IrcCommandBuilder.capEnd(), priority = true)
+                    sendCapEndOnce()
                 }
             }
             "ACK" -> {
@@ -343,17 +509,17 @@ class IrcConnectionClient(
                 if ("sasl" in acked && saslCreds != null) {
                     sendRaw(IrcCommandBuilder.authenticate("PLAIN"), priority = true)
                 } else {
-                    sendRaw(IrcCommandBuilder.capEnd(), priority = true)
+                    sendCapEndOnce()
                 }
             }
-            "NAK" -> sendRaw(IrcCommandBuilder.capEnd(), priority = true)
+            "NAK" -> sendCapEndOnce()
         }
     }
 
     private suspend fun handleAuthenticate(msg: ParsedIrcMessage) {
         if (msg.params.firstOrNull() == "+") {
             val (user, pass) = resolveSaslCredentials() ?: run {
-                sendRaw(IrcCommandBuilder.capEnd(), priority = true)
+                sendCapEndOnce()
                 return
             }
             val encoded = SaslPlainEncoder.encode(user, pass)
@@ -364,8 +530,22 @@ class IrcConnectionClient(
     private suspend fun handleNumeric(msg: ParsedIrcMessage, sessionScope: CoroutineScope) {
         when (msg.numeric) {
             1 -> { // RPL_WELCOME
+                registeredThisSession = true
+                portIndex = 0
+                registrationTimeoutJob?.cancel()
+                registrationTimeoutJob = null
+                capTimeoutJob?.cancel()
+                capTimeoutJob = null
+                capEnded.set(true)
+
                 currentNick = msg.params.firstOrNull() ?: currentNick
-                stateTracker.updateStatus(config.serverId, ConnectionStatus.REGISTERED, nick = currentNick)
+                stateTracker.updateStatus(
+                    serverId = config.serverId,
+                    status = ConnectionStatus.REGISTERED,
+                    networkName = config.network,
+                    nick = currentNick,
+                    activePort = currentSessionPort,
+                )
                 eventBus.emit(IrcEvent.Registered(config.serverId, currentNick, config.network))
 
                 val identifySent = attemptAutoIdentify(force = false)
@@ -393,6 +573,7 @@ class IrcConnectionClient(
                                 config.serverId,
                                 ConnectionStatus.REGISTERED,
                                 networkName = token.substringAfter("NETWORK="),
+                                activePort = currentSessionPort,
                             )
                         }
                         token.startsWith("MODES=") -> {
@@ -530,6 +711,16 @@ class IrcConnectionClient(
                 stateTracker.setIrcOp(config.serverId, true)
                 eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[OPER] ${msg.trailing}"))
             }
+            421 -> { // ERR_UNKNOWNCOMMAND (ignore legacy IRCd rejecting CAP)
+                val cmd = msg.params.getOrNull(1).orEmpty()
+                if (cmd.equals("CAP", ignoreCase = true)) {
+                    capEnded.set(true)
+                    capTimeoutJob?.cancel()
+                    capTimeoutJob = null
+                } else {
+                    eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[421] $cmd: ${msg.trailing}"))
+                }
+            }
             401, 403, 404, 406, 441, 442, 482 -> { // Common channel/nick error numerics
                 val target = msg.params.drop(1).joinToString(" ")
                 val detail = listOf(target, msg.trailing).filter { it.isNotBlank() }.joinToString(": ")
@@ -542,25 +733,47 @@ class IrcConnectionClient(
                 eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[NOTIFY] Offline: ${msg.trailing}"))
             }
             433 -> { // ERR_NICKNAMEINUSE
-                nickAttempt++
-                currentNick = if (nickAttempt == 1 && config.altNick.isNotBlank()) {
-                    config.altNick
+                if (!registeredThisSession) {
+                    nickAttempt++
+                    currentNick = if (
+                        nickAttempt == 1 &&
+                        config.altNick.isNotBlank() &&
+                        !config.altNick.equals(currentNick, ignoreCase = true)
+                    ) {
+                        config.altNick
+                    } else if (nickAttempt <= 2 && !currentNick.endsWith("_")) {
+                        "${config.nick}_"
+                    } else {
+                        "${config.nick}_$nickAttempt"
+                    }
+                    stateTracker.updateStatus(
+                        serverId = config.serverId,
+                        status = ConnectionStatus.CONNECTED,
+                        nick = currentNick,
+                        activePort = currentSessionPort,
+                    )
+                    sendRaw(IrcCommandBuilder.nick(currentNick), priority = true)
                 } else {
-                    "${config.nick}_${nickAttempt}"
+                    val attempted = msg.params.getOrNull(1).orEmpty()
+                    eventBus.emit(
+                        IrcEvent.SystemNotice(
+                            config.serverId,
+                            "[433] $attempted: ${msg.trailing.ifBlank { "Nickname is already in use" }}",
+                        )
+                    )
                 }
-                sendRaw(IrcCommandBuilder.nick(currentNick), priority = true)
             }
             903 -> { // RPL_SASLSUCCESS
                 eventBus.emit(
                     IrcEvent.SystemNotice(config.serverId, "[SASL] ${msg.trailing.ifBlank { "Authenticated successfully" }}")
                 )
-                sendRaw(IrcCommandBuilder.capEnd(), priority = true)
+                sendCapEndOnce()
             }
             904, 905, 906, 907 -> { // SASL failure/abort -> complete CAP negotiation
                 eventBus.emit(
                     IrcEvent.SystemNotice(config.serverId, "[SASL] Authentication failed (${msg.numeric}): ${msg.trailing}")
                 )
-                sendRaw(IrcCommandBuilder.capEnd(), priority = true)
+                sendCapEndOnce()
             }
         }
     }
@@ -679,7 +892,7 @@ class IrcConnectionClient(
         stateTracker.onPartOrKick(config.serverId, chan, target, isSelf)
         eventBus.emit(IrcEvent.Kick(config.serverId, chan, kicker, target, reason))
         if (isSelf && config.autoRejoinOnKick) {
-            delay(1_500L)
+            delayFn(1_500L)
             runCatching { sendRaw(IrcCommandBuilder.join(chan)) }
         }
     }

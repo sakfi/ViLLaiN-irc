@@ -49,6 +49,25 @@ object StorageModule {
         }
     }
 
+    val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE servers ADD COLUMN fallbackPorts TEXT NOT NULL DEFAULT ''")
+            db.execSQL(
+                """
+                UPDATE servers
+                SET name = CASE WHEN name = 'BdC Primary' OR name = '' THEN '${DefaultServerPresets.BDCHAT_NAME}' ELSE name END,
+                    network = '${DefaultServerPresets.BDCHAT_NETWORK}',
+                    port = CASE WHEN port IN (9000, 6697) OR useTls = 1 THEN ${DefaultServerPresets.BDCHAT_PRIMARY_PORT} ELSE port END,
+                    useTls = 0,
+                    isDefault = 1,
+                    autoJoinChannels = CASE WHEN TRIM(autoJoinChannels) = '' THEN '${DefaultServerPresets.BDCHAT_DEFAULT_AUTO_JOIN}' ELSE autoJoinChannels END,
+                    fallbackPorts = CASE WHEN TRIM(fallbackPorts) = '' THEN '${DefaultServerPresets.BDCHAT_FALLBACK_PORTS_CSV}' ELSE fallbackPorts END
+                WHERE LOWER(host) = '${DefaultServerPresets.BDCHAT_HOST}'
+                """.trimIndent()
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): VillainMircDatabase {
@@ -57,15 +76,15 @@ object StorageModule {
             VillainMircDatabase::class.java,
             "villain_mirc.db",
         )
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) {
                     super.onCreate(db)
-                    // Pre-seed default non-sensitive BDCHAT server entry (plaintext port 6667, #bangladesh auto-join, zero credentials)
+                    // Pre-seed default non-sensitive BDCHAT server entry (plaintext 6667->7000->9000, #bangladesh auto-join, zero credentials)
                     db.execSQL(
                         """
-                        INSERT INTO servers (name, network, host, port, useTls, isDefault, autoConnect, nick, altNick, ident, realName, autoJoinChannels)
-                        VALUES ('${DefaultServerPresets.BDCHAT_NAME}', '${DefaultServerPresets.BDCHAT_NETWORK}', '${DefaultServerPresets.BDCHAT_HOST}', ${DefaultServerPresets.BDCHAT_PRIMARY_PORT}, 0, 1, 0, '${UserPreferencesSnapshot.DEFAULT_NICK}', '${UserPreferencesSnapshot.DEFAULT_ALT_NICK}', '${UserPreferencesSnapshot.DEFAULT_IDENT}', '${UserPreferencesSnapshot.DEFAULT_REAL_NAME}', '${DefaultServerPresets.BDCHAT_DEFAULT_AUTO_JOIN}')
+                        INSERT INTO servers (name, network, host, port, useTls, isDefault, autoConnect, nick, altNick, ident, realName, autoJoinChannels, fallbackPorts)
+                        VALUES ('${DefaultServerPresets.BDCHAT_NAME}', '${DefaultServerPresets.BDCHAT_NETWORK}', '${DefaultServerPresets.BDCHAT_HOST}', ${DefaultServerPresets.BDCHAT_PRIMARY_PORT}, 0, 1, 0, '${UserPreferencesSnapshot.DEFAULT_NICK}', '${UserPreferencesSnapshot.DEFAULT_ALT_NICK}', '${UserPreferencesSnapshot.DEFAULT_IDENT}', '${UserPreferencesSnapshot.DEFAULT_REAL_NAME}', '${DefaultServerPresets.BDCHAT_DEFAULT_AUTO_JOIN}', '${DefaultServerPresets.BDCHAT_FALLBACK_PORTS_CSV}')
                         """.trimIndent()
                     )
                 }

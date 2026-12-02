@@ -5,9 +5,11 @@ import com.villain.mirc.core.irc.IrcEventBus
 import com.villain.mirc.core.irc.state.IrcStateTracker
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -367,5 +369,170 @@ class ServerAutomationTest {
         )
 
         assertEquals(listOf("JOIN #bangladesh"), sentLines)
+    }
+
+    @Test
+    fun sequentialPortFallback_6667To7000To9000ThenBackoffAndCycleTo6667() = runTest {
+        val eventBus = IrcEventBus()
+        val stateTracker = IrcStateTracker()
+        val attemptedPorts = mutableListOf<Int>()
+        val recordedDelays = mutableListOf<Long>()
+        val notices = mutableListOf<String>()
+
+        val collectorJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            eventBus.events.collect { ev ->
+                if (ev is IrcEvent.SystemNotice) notices.add(ev.text)
+            }
+        }
+
+        val config = IrcServerConfig(
+            serverId = 20L,
+            name = "BDCHAT",
+            network = "BDCHAT",
+            host = "irc.bdchat.com",
+            port = 6667,
+            useTls = false,
+            nick = "V-irc_User",
+            altNick = "V-irc_User2",
+            ident = "ViLLaiN_Irc",
+            realName = "ViLLaiN Irc Android",
+            fallbackPorts = listOf(6667, 7000, 9000),
+            autoReconnect = true,
+            reconnectInitialDelayMs = 2_000L,
+        )
+        val creds = object : IrcCredentialsProvider {
+            override fun getSaslCredentials(network: String): Pair<String, String>? = null
+            override fun getNickServPassword(network: String, nick: String): String? = null
+        }
+
+        lateinit var client: IrcConnectionClient
+        client = IrcConnectionClient(
+            config = config,
+            eventBus = eventBus,
+            stateTracker = stateTracker,
+            credentialsProvider = creds,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            customLineSender = {},
+            customSessionRunner = { port, _ ->
+                attemptedPorts.add(port)
+                if (attemptedPorts.size >= 4) {
+                    // Stop loop after cycling back to 6667 on 4th attempt
+                    client.disconnect("test complete")
+                    IrcConnectionClient.SessionAttemptOutcome(registered = false)
+                } else {
+                    IrcConnectionClient.SessionAttemptOutcome(
+                        registered = false,
+                        error = java.io.IOException("Connection refused on $port"),
+                    )
+                }
+            },
+            delayFn = { ms -> recordedDelays.add(ms) },
+        )
+
+        client.connect(this)
+        advanceUntilIdle()
+        collectorJob.cancel()
+
+        assertEquals(listOf(6667, 7000, 9000, 6667), attemptedPorts)
+        // Zero backoff between 6667->7000 and 7000->9000; exponential backoff applied only after 9000 fails
+        assertEquals(listOf(2_000L), recordedDelays)
+        assertTrue(notices.contains("Port 6667 failed, falling back to port 7000..."))
+        assertTrue(notices.contains("Port 7000 failed, falling back to port 9000..."))
+    }
+
+    @Test
+    fun registrationHandshake_sendsImmediateCapPassNickUser_handlesPre001Ping433ErrorAndCapTimeout() = runTest {
+        val eventBus = IrcEventBus()
+        val stateTracker = IrcStateTracker()
+        val sentLines = mutableListOf<String>()
+        val rawOutLogs = mutableListOf<String>()
+        val systemNotices = mutableListOf<String>()
+
+        val collectorJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            eventBus.events.collect { ev ->
+                when (ev) {
+                    is IrcEvent.RawLine -> if (ev.direction == IrcEvent.RawLine.Direction.OUT) rawOutLogs.add(ev.line)
+                    is IrcEvent.SystemNotice -> systemNotices.add(ev.text)
+                    else -> Unit
+                }
+            }
+        }
+
+        val config = IrcServerConfig(
+            serverId = 21L,
+            name = "BDCHAT",
+            network = "BDCHAT",
+            host = "irc.bdchat.com",
+            port = 6667,
+            useTls = false,
+            nick = "V-irc_User",
+            altNick = "V-irc_User2",
+            ident = "ViLLaiN_Irc",
+            realName = "ViLLaiN Irc Android",
+            fallbackPorts = listOf(6667, 7000, 9000),
+            serverPassword = "TopSecretServerPass",
+            autoJoinChannels = listOf("#bangladesh"),
+        )
+        val creds = object : IrcCredentialsProvider {
+            override fun getSaslCredentials(network: String): Pair<String, String>? = null
+            override fun getNickServPassword(network: String, nick: String): String? = null
+        }
+
+        val client = IrcConnectionClient(
+            config = config,
+            eventBus = eventBus,
+            stateTracker = stateTracker,
+            credentialsProvider = creds,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            customLineSender = { line -> sentLines.add(line) },
+        )
+
+        // 1. Immediate CAP LS 302, PASS, NICK, USER without waiting for CAP response
+        client.sendInitialRegistration(this)
+        assertEquals(
+            listOf(
+                "CAP LS 302",
+                "PASS TopSecretServerPass",
+                "NICK V-irc_User",
+                "USER ViLLaiN_Irc 0 * :ViLLaiN Irc Android",
+            ),
+            sentLines,
+        )
+        assertTrue(rawOutLogs.contains("PASS ********"))
+        assertFalse(rawOutLogs.any { it.contains("TopSecretServerPass") })
+
+        // 2. Pre-001 PING from happy.bdchat.com receives immediate PONG <payload>
+        client.handleIncomingLineForTest("PING :9A8B7C6D", sessionScope = this)
+        assertEquals("PONG 9A8B7C6D", sentLines.last())
+
+        // 3. Pre-001 433 Nickname in use retries altNick then nick_ / digits
+        client.handleIncomingLineForTest(":happy.bdchat.com 433 * V-irc_User :Nickname is already in use.", sessionScope = this)
+        assertEquals("NICK V-irc_User2", sentLines.last())
+        client.handleIncomingLineForTest(":happy.bdchat.com 433 * V-irc_User2 :Nickname is already in use.", sessionScope = this)
+        assertEquals("NICK V-irc_User_", sentLines.last())
+        client.handleIncomingLineForTest(":happy.bdchat.com 433 * V-irc_User_ :Nickname is already in use.", sessionScope = this)
+        assertEquals("NICK V-irc_User_3", sentLines.last())
+
+        // 4. Legacy IRCd ignoring CAP LS triggers CAP END after 2-second timeout
+        advanceTimeBy(IrcConnectionClient.CAP_TIMEOUT_MS + 50L)
+        runCurrent()
+        assertEquals("CAP END", sentLines.last())
+
+        // 5. ERROR :Closing Link is printed to the status window
+        client.handleIncomingLineForTest(
+            "ERROR :Closing Link: V-irc_User_3[1.2.3.4] (Ping timeout)",
+            sessionScope = this,
+        )
+        assertTrue(systemNotices.any { it.contains("Closing Link: V-irc_User_3[1.2.3.4] (Ping timeout)") })
+
+        // 6. 001 RPL_WELCOME marks REGISTERED, resets fallback port pointer, and dispatches JOIN #bangladesh
+        client.handleIncomingLineForTest(
+            ":happy.bdchat.com 001 V-irc_User_3 :Welcome to the BDCHAT IRC Network",
+            sessionScope = this,
+        )
+        assertEquals(0, client.currentPortIndexForTest)
+        assertEquals("JOIN #bangladesh", sentLines.last())
+
+        collectorJob.cancel()
     }
 }

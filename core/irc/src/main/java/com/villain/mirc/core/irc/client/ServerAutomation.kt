@@ -103,6 +103,10 @@ object SaslPlainEncoder {
         pattern = """^AUTHENTICATE\s+(\S+)$""",
         option = RegexOption.IGNORE_CASE,
     )
+    private val PASS_REGEX = Regex(
+        pattern = """^PASS\s+(.+)$""",
+        option = RegexOption.IGNORE_CASE,
+    )
 
     fun encode(account: String, password: String): String {
         val payload = "\u0000$account\u0000$password".toByteArray(Charsets.UTF_8)
@@ -110,6 +114,10 @@ object SaslPlainEncoder {
     }
 
     fun maskSensitiveOutgoingLine(rawLine: String): String {
+        if (PASS_REGEX.matches(rawLine)) {
+            return "PASS ********"
+        }
+
         val authMatch = AUTHENTICATE_REGEX.matchEntire(rawLine)
         if (authMatch != null) {
             val token = authMatch.groupValues[1]

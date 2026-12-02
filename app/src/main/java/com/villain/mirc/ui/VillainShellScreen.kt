@@ -2,6 +2,7 @@ package com.villain.mirc.ui
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerValue
@@ -171,6 +173,7 @@ fun VillainShellScreen(
     onDownloadUpdate: (UpdateState.UpdateAvailable) -> Unit,
     onInstallUpdate: (Uri) -> Unit,
     onDismissUpdatePopup: (dismissTag: String?) -> Unit,
+    onExitApp: () -> Unit,
 ) {
     val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
     val isCompact = windowSizeClass.windowWidthSizeClass == WindowWidthSizeClass.COMPACT
@@ -235,13 +238,22 @@ fun VillainShellScreen(
             ?: prefs.defaultNick
     }
 
+    val activePort = selectedRuntime?.activePort ?: selectedServer?.port
+    val endpointLabel = selectedServer?.let { srv ->
+        val portNum = activePort ?: srv.port
+        "${selectedNetworkName.ifBlank { srv.network }} (${srv.host}:$portNum)"
+    } ?: selectedNetworkName.ifBlank { "IRC" }
+
     val topBarSubtitle = when {
         showRadar -> "@UDS_Radar"
-        activeBuffer.isNotBlank() -> activeBuffer
-        selectedStatus == ConnectionStatus.REGISTERED -> "Connected • ${selectedNetworkName.ifBlank { "IRC" }}"
+        activeBuffer.isNotBlank() -> {
+            val portSuffix = activePort?.let { " • :$it" }.orEmpty()
+            "$activeBuffer$portSuffix"
+        }
+        selectedStatus == ConnectionStatus.REGISTERED -> "Connected • $endpointLabel"
         selectedStatus == ConnectionStatus.CONNECTING || selectedStatus == ConnectionStatus.CONNECTED ->
-            "Connecting • ${selectedNetworkName.ifBlank { "IRC" }}"
-        else -> "Disconnected"
+            "Connecting • $endpointLabel"
+        else -> "Disconnected • $endpointLabel"
     }
     val canOpenChannelActions = !showRadar && (activeBuffer.startsWith("#") || activeBuffer.startsWith("&"))
 
@@ -452,6 +464,10 @@ fun VillainShellScreen(
                 onOpenSettings = {
                     if (isCompact) scope.launch { drawerState.close() }
                     showSettings = true
+                },
+                onExitApp = {
+                    if (isCompact) scope.launch { drawerState.close() }
+                    onExitApp()
                 },
                 onSelectBuffer = { buf ->
                     showRadar = false
@@ -872,6 +888,7 @@ private fun ServerChannelSidebar(
     onConnectServer: (Long) -> Unit,
     onDisconnectServer: (Long) -> Unit,
     onOpenSettings: () -> Unit,
+    onExitApp: () -> Unit,
     onSelectBuffer: (String) -> Unit,
     onLongPressChannel: (String) -> Unit,
 ) {
@@ -884,6 +901,7 @@ private fun ServerChannelSidebar(
                 val status = runtime?.status ?: ConnectionStatus.DISCONNECTED
                 val isConnected = status != ConnectionStatus.DISCONNECTED
                 val isSelected = srv.id == selectedServerId
+                val displayedPort = runtime?.activePort ?: srv.port
                 Surface(
                     onClick = { onSelectServer(srv.id) },
                     color = if (isSelected) {
@@ -903,7 +921,7 @@ private fun ServerChannelSidebar(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                             Text(
-                                text = "${srv.network} (${srv.host}:${srv.port}${if (srv.useTls) " TLS" else ""})",
+                                text = "${srv.network} (${srv.host}:$displayedPort${if (srv.useTls) " TLS" else ""})",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                                 maxLines = 1,
@@ -1032,6 +1050,20 @@ private fun ServerChannelSidebar(
             Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text("Settings")
+        }
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(
+            onClick = onExitApp,
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.16f),
+                contentColor = MaterialTheme.colorScheme.error,
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Exit")
         }
     }
 }
