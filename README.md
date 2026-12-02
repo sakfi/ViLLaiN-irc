@@ -7,6 +7,7 @@
 **Once a ViLLaiN, always a ViLLaiN — a modern native Kotlin + Jetpack Compose IRC client & active channel defense suite for Android.**
 
 [![Release](https://img.shields.io/github/v/release/sakfi/ViLLaiN-irc?display_name=tag&style=flat-square&color=00E5FF)](https://github.com/sakfi/ViLLaiN-irc/releases)
+[![Total Downloads](https://img.shields.io/github/downloads/sakfi/ViLLaiN-irc/total?style=flat&label=Downloads&color=e11d48)](https://github.com/sakfi/ViLLaiN-irc/releases)
 [![Build & Release](https://img.shields.io/github/actions/workflow/status/sakfi/ViLLaiN-irc/release.yml?branch=main&label=Release%20CI&style=flat-square)](https://github.com/sakfi/ViLLaiN-irc/actions/workflows/release.yml)
 [![CI](https://img.shields.io/github/actions/workflow/status/sakfi/ViLLaiN-irc/ci.yml?branch=main&label=Build%20%26%20Tests&style=flat-square)](https://github.com/sakfi/ViLLaiN-irc/actions/workflows/ci.yml)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.x-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
