@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#000000" />
+  <title>ViLLaiN Irc — Direct Android APK Download</title>
+  <meta name="description" content="Download the latest signed Android APK for ViLLaiN Irc — Modern IRCv3 & mSL-compatible IRC client for Android." />
+  <meta property="og:title" content="ViLLaiN Irc for Android" />
+  <meta property="og:description" content="Modern IRCv3 & mSL-compatible IRC client for Android. Direct signed APK download." />
+  <meta property="og:image" content="logo.webp" />
+  <link rel="icon" type="image/webp" href="logo.webp" />
+  <style>
+    :root {
+      --bg: #000000;
+      --surface: #0b0d12;
+      --surface-2: #12161f;
+      --border: #1e2533;
+      --text: #eef2f7;
+      --muted: #8b95a7;
+      --accent: #00e5ff;
+      --accent-dark: #00b8d4;
+      --green: #4caf50;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100dvh;
+      padding: 20px 16px;
+      background-image:
+        radial-gradient(circle at 50% 0%, rgba(0, 229, 255, 0.11), transparent 48%),
+        radial-gradient(circle at 80% 100%, rgba(76, 175, 80, 0.07), transparent 42%);
+    }
+
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: linear-gradient(180deg, rgba(18, 22, 31, 0.92), rgba(11, 13, 18, 0.98));
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 32px 24px 26px;
+      text-align: center;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+    }
+
+    .logo-wrap {
+      width: 104px;
+      height: 104px;
+      margin: 0 auto 18px;
+      border-radius: 24px;
+      padding: 6px;
+      background: radial-gradient(circle, rgba(0, 229, 255, 0.16), rgba(0, 0, 0, 0.6));
+      border: 1px solid rgba(0, 229, 255, 0.25);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .logo {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      border-radius: 18px;
+      display: block;
+    }
+
+    h1 {
+      font-size: 1.75rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+    }
+
+    .subtitle {
+      font-size: 0.94rem;
+      line-height: 1.45;
+      color: var(--muted);
+      margin-bottom: 24px;
+    }
+
+    .download-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      padding: 15px 20px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-dark));
+      color: #001014;
+      font-size: 1.02rem;
+      font-weight: 800;
+      text-decoration: none;
+      letter-spacing: 0.01em;
+      transition: transform 0.12s ease, filter 0.15s ease;
+      box-shadow: 0 10px 28px rgba(0, 229, 255, 0.24);
+    }
+
+    .download-btn:hover {
+      filter: brightness(1.07);
+    }
+
+    .download-btn:active {
+      transform: scale(0.985);
+    }
+
+    .meta {
+      margin-top: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
+    .pill {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 10px;
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .pill.version {
+      color: var(--accent);
+      border-color: rgba(0, 229, 255, 0.28);
+    }
+
+    .fallback-link {
+      display: inline-block;
+      margin-top: 12px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      text-decoration: none;
+    }
+
+    .fallback-link:hover {
+      color: var(--accent);
+      text-decoration: underline;
+    }
+
+    .tips {
+      margin-top: 24px;
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid var(--border);
+      text-align: left;
+    }
+
+    .tips-title {
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--green);
+      margin-bottom: 8px;
+    }
+
+    .tips ol {
+      padding-left: 18px;
+      font-size: 0.84rem;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+
+    .tips li + li {
+      margin-top: 4px;
+    }
+
+    .tips strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    footer {
+      margin-top: 20px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    footer a {
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    footer a:hover {
+      color: var(--accent);
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="logo-wrap">
+      <img src="logo.webp" alt="ViLLaiN Irc Logo" class="logo" width="92" height="92" />
+    </div>
+
+    <h1>ViLLaiN Irc</h1>
+    <p class="subtitle">Modern IRCv3 &amp; mSL-compatible IRC client for Android</p>
+
+    <a
+      id="downloadBtn"
+      class="download-btn"
+      href="https://github.com/sakfi/ViLLaiN-irc/releases"
+      rel="noopener noreferrer"
+    >
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span id="downloadLabel">Download APK</span>
+    </a>
+
+    <div class="meta" id="releaseMeta" aria-live="polite">
+      <span class="pill version" id="metaVersion">Checking latest release...</span>
+      <span class="pill" id="metaSize" hidden></span>
+      <span class="pill" id="metaDate" hidden></span>
+    </div>
+
+    <a
+      class="fallback-link"
+      href="https://github.com/sakfi/ViLLaiN-irc/releases"
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      All releases &amp; changelog on GitHub &rarr;
+    </a>
+
+    <section class="tips" aria-label="Android Installation Steps">
+      <div class="tips-title">2-Step Android Install</div>
+      <ol>
+        <li>Tap the downloaded <strong>.apk</strong> file from your notification shade or Files app.</li>
+        <li>If prompted, allow <strong>Install unknown apps</strong> for your browser, then tap <strong>Install</strong>.</li>
+      </ol>
+    </section>
+  </main>
+
+  <footer>
+    Built by <a href="https://github.com/sakfi/ViLLaiN-irc" target="_blank" rel="noopener noreferrer">SakFi (ViLLaiN)</a>
+    &middot; Android 9&ndash;17 (API 27&ndash;37)
+  </footer>
+
+  <script>
+    (function () {
+      const API_URL = "https://api.github.com/repos/sakfi/ViLLaiN-irc/releases/latest";
+      const RELEASES_URL = "https://github.com/sakfi/ViLLaiN-irc/releases";
+
+      const btn = document.getElementById("downloadBtn");
+      const label = document.getElementById("downloadLabel");
+      const metaVersion = document.getElementById("metaVersion");
+      const metaSize = document.getElementById("metaSize");
+      const metaDate = document.getElementById("metaDate");
+
+      async function loadLatestRelease() {
+        try {
+          const res = await fetch(API_URL, {
+            headers: { Accept: "application/vnd.github+json" },
+            cache: "no-store",
+          });
+          if (!res.ok) throw new Error("GitHub API status " + res.status);
+
+          const release = await res.json();
+          const assets = Array.isArray(release.assets) ? release.assets : [];
+          const apk =
+            assets.find((a) => a.name && a.name.endsWith("-release.apk")) ||
+            assets.find((a) => a.name && a.name.endsWith(".apk"));
+
+          if (release.tag_name) {
+            metaVersion.textContent = release.tag_name;
+          } else {
+            metaVersion.textContent = "Latest Release";
+          }
+
+          if (release.published_at) {
+            const dt = new Date(release.published_at);
+            if (!isNaN(dt.getTime())) {
+              metaDate.textContent = dt.toLocaleDateString(undefined, {
+                year: "numeric",
+                month: "short",
+                day: "numeric",
+              });
+              metaDate.hidden = false;
+            }
+          }
+
+          if (apk && apk.browser_download_url) {
+            btn.href = apk.browser_download_url;
+            btn.setAttribute("download", apk.name || "ViLLaiN-Irc.apk");
+            label.textContent = "Download APK (" + (release.tag_name || "Latest") + ")";
+            if (typeof apk.size === "number" && apk.size > 0) {
+              metaSize.textContent = (apk.size / (1024 * 1024)).toFixed(2) + " MB";
+              metaSize.hidden = false;
+            }
+          } else {
+            btn.href = release.html_url || RELEASES_URL;
+            label.textContent = "Open GitHub Releases";
+          }
+        } catch (_err) {
+          btn.href = RELEASES_URL;
+          metaVersion.textContent = "GitHub Releases";
+        }
+      }
+
+      loadLatestRelease();
+    })();
+  </script>
+</body>
+</html>
