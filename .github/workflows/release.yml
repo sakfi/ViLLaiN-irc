@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.0.2)'
+        description: 'Release tag name (e.g. v1.0.3)'
         required: true
-        default: 'v1.0.2'
+        default: 'v1.0.3'
         type: string
 
 permissions:
@@ -59,6 +59,48 @@ jobs:
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "Resolved release: tag=${TAG}, versionName=${TAG_VERSION}, versionCode=${VERSION_CODE}"
 
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          NOTES_FILE="${RUNNER_TEMP}/release_notes.md"
+          python3 - "$TAG" "$NOTES_FILE" << 'PYEOF'
+          import re, subprocess, sys, pathlib
+
+          tag = sys.argv[1]
+          out_path = pathlib.Path(sys.argv[2])
+          changelog = pathlib.Path("CHANGELOG.md")
+          extracted = ""
+
+          if changelog.exists():
+              text = changelog.read_text(encoding="utf-8")
+              pattern = re.compile(
+                  rf"^##\s+\[{re.escape(tag)}\][^\n]*\n(.*?)(?=^##\s+\[|\Z)",
+                  re.MULTILINE | re.DOTALL,
+              )
+              m = pattern.search(text)
+              if m:
+                  body = m.group(1).strip()
+                  body = re.sub(r"\n?---\s*$", "", body).strip()
+                  extracted = body
+
+          if not extracted:
+              prev = subprocess.run(
+                  ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
+                  capture_output=True, text=True
+              ).stdout.strip()
+              rev_range = f"{prev}..HEAD" if prev else "HEAD~10..HEAD"
+              log_out = subprocess.run(
+                  ["git", "log", rev_range, "--pretty=format:- %s"],
+                  capture_output=True, text=True
+              ).stdout.strip()
+              extracted = f"### Changes in {tag}\n\n{log_out or '- Maintenance release'}"
+
+          out_path.write_text(extracted + "\n", encoding="utf-8")
+          print("=== RELEASE NOTES ===")
+          print(extracted)
+          PYEOF
+
       - name: Decode release signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -105,5 +147,5 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: ViLLaiN Irc ${{ steps.meta.outputs.tag }}
-          generate_release_notes: true
+          body_path: ${{ runner.temp }}/release_notes.md
           files: release-artifacts/ViLLaiN-Irc-${{ steps.meta.outputs.tag }}-release.apk

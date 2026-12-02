@@ -1,0 +1,44 @@
+# Changelog
+
+All notable changes to **ViLLaiN Irc Android** are documented in this file.
+
+## [v1.0.3] - 2026-12-02
+
+### Added
+- **Per-Server Auto-Join Channels:** Configure comma-separated auto-join channels per server in Settings (supporting `#`/`&` prefixes and optional `+k` channel keys via `AutoJoinParser`).
+- **Per-Server Auto-Identify (`NickServ` & `IRCv3 SASL PLAIN`):** Choose between NickServ Identify and SASL PLAIN authentication per network, backed by the hardware-encrypted Android Keystore `CredentialVault`.
+- **Direct APK Download Page (`website/`):** Added a minimalist, mobile-first OLED landing page for Vercel that resolves the latest signed release APK directly from GitHub Releases.
+- **Database Schema v2 & Preset Tests:** Upgraded Room database to schema v2 with automatic migration and added comprehensive unit tests (`ServerAutomationTest`, `DefaultServerPresetsTest`).
+
+### Changed
+- **Default Server Preset (`BDCHAT`):** Set **BDCHAT** (`irc.bdchat.com:6667`, plaintext TCP) as the default server out of the box.
+- **Automatic `#bangladesh` Join:** Configured `#bangladesh` as the default auto-join channel upon registration on BDCHAT, with refined startup connection and settings flows.
+
+---
+
+## [v1.0.2] - 2026-12-01
+
+### Changed
+- **Dynamic Tag Versioning:** Injected Git release tag (`VERSION_NAME` & semantic `VERSION_CODE`) directly into `BuildConfig` during CI builds so compiled APKs always match their release tag.
+- **Launcher Branding:** Renamed Android launcher `app_name` from `ViLLaiN mIRC` to **`ViLLaiN Irc`**.
+
+---
+
+## [v1.0.1] - 2026-12-01
+
+### Added
+- **In-App GitHub Releases Updater:** Added `GitHubUpdateManager`, `FileProvider`, and Settings UI update checker/installer for seamless APK upgrades.
+- **Signed Release Pipeline:** Configured GitHub Actions release signing via encrypted secrets with `apksigner verify --print-certs` validation.
+
+### Changed
+- Updated Cybernetic V-Crown logo asset and `README.md` presentation.
+
+---
+
+## [v1.0.0] - 2026-12-01
+
+### Added
+- Initial native Kotlin + Jetpack Compose + Material 3 OLED release targeting **Android 17 (API 37)** (`minSdk = 27`).
+- Full IRCv3/TLS/SASL Ktor socket engine with sticky `ForegroundService`, Wi-Fi ↔ 5G handoff recovery, and 60s lag watchdog.
+- Role-aware Nick & Channel Action Sheets, full mIRC `Ctrl+K/B/U/I/R/O`/Hex formatter, Auto-Color & Macro Studio, and native SAF `.mrc`/`.ini`/`.spo` importer.
+- Pure-Kotlin `@UDS_Radar` channel defense & timed ban suite, zero-lag Room FTS logger + SAF `.log` export, and Passive/Reverse DCC via `MediaStore`.
