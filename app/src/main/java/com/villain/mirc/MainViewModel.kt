@@ -30,6 +30,7 @@ import com.villain.mirc.core.scripting.msl.MslMenuScope
 import com.villain.mirc.core.scripting.msl.MslScriptEngine
 import com.villain.mirc.core.scripting.msl.MslServerInfo
 import com.villain.mirc.core.scripting.msl.MslVariableStore
+import com.villain.mirc.core.storage.db.DefaultServerPresets
 import com.villain.mirc.core.storage.db.dao.ChatMessageDao
 import com.villain.mirc.core.storage.db.dao.ModerationConfigDao
 import com.villain.mirc.core.storage.db.dao.ServerDao
@@ -147,7 +148,7 @@ class MainViewModel @Inject constructor(
     private val _isAway = MutableStateFlow(false)
     val isAway: StateFlow<Boolean> = _isAway.asStateFlow()
 
-    private val _selectedServerId = MutableStateFlow(1L)
+    private val _selectedServerId = MutableStateFlow(-1L)
     val selectedServerId: StateFlow<Long> = _selectedServerId.asStateFlow()
 
     private val _buffersByServer = MutableStateFlow<Map<Long, List<BufferTabItem>>>(emptyMap())
@@ -223,13 +224,11 @@ class MainViewModel @Inject constructor(
     init {
         batchedMessageLogger.start(viewModelScope)
         initializeMslEngine()
-        cleanupLegacyLiberaSeed()
-        migrateLegacyDefaultIdentity()
         observeServerSelection()
+        initializeDefaultServersAndAutoConnect()
         observeLiveIrcEvents()
         syncPreferencesToDefenseEngine()
         refreshVaultEntries()
-        maybeAutoConnectOnStartup()
         checkForUpdatesOnStartup()
     }
 
@@ -343,37 +342,74 @@ class MainViewModel @Inject constructor(
         mslScriptEngine.clearConsoleLogs()
     }
 
-    private fun cleanupLegacyLiberaSeed() {
+    private fun initializeDefaultServersAndAutoConnect() {
         viewModelScope.launch(Dispatchers.IO) {
-            val prefs = runCatching { appPreferences.preferencesFlow.first() }.getOrNull() ?: return@launch
-            if (prefs.defaultLiberaCleaned) return@launch
-            val all = serverDao.getAll()
-            all.filter {
-                it.name.equals("Libera.Chat TLS", ignoreCase = true) &&
-                    it.host.equals("irc.libera.chat", ignoreCase = true) &&
-                    !it.isDefault
-            }.forEach { serverDao.deleteById(it.id) }
-            appPreferences.markDefaultLiberaCleaned()
+            cleanupLegacyLiberaSeedSuspend()
+            migrateLegacyDefaultIdentitySuspend()
+            ensureDefaultBdchatPresetSuspend()
+            maybeAutoConnectOnStartupSuspend()
         }
     }
 
-    private fun migrateLegacyDefaultIdentity() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val migrated = appPreferences.migrateLegacyDefaultIdentityIfNeeded()
-            if (!migrated) return@launch
-            val updatedServers = serverDao.getAll().mapNotNull { srv ->
-                val newNick = if (srv.nick.isBlank() || srv.nick == "ViLLaiN") UserPreferencesSnapshot.DEFAULT_NICK else srv.nick
-                val newAlt = if (srv.altNick.isBlank() || srv.altNick == "FeaR") UserPreferencesSnapshot.DEFAULT_ALT_NICK else srv.altNick
-                val newIdent = if (srv.ident.isBlank() || srv.ident == "ViLLaiN") UserPreferencesSnapshot.DEFAULT_IDENT else srv.ident
-                val newReal = if (srv.realName.isBlank() || srv.realName == "ViLLaiN mIRC Android") UserPreferencesSnapshot.DEFAULT_REAL_NAME else srv.realName
-                if (newNick != srv.nick || newAlt != srv.altNick || newIdent != srv.ident || newReal != srv.realName) {
-                    srv.copy(nick = newNick, altNick = newAlt, ident = newIdent, realName = newReal)
-                } else {
-                    null
-                }
+    private suspend fun cleanupLegacyLiberaSeedSuspend() {
+        val prefs = runCatching { appPreferences.preferencesFlow.first() }.getOrNull() ?: return
+        if (prefs.defaultLiberaCleaned) return
+        val all = serverDao.getAll()
+        all.filter {
+            it.name.equals("Libera.Chat TLS", ignoreCase = true) &&
+                it.host.equals("irc.libera.chat", ignoreCase = true) &&
+                !it.isDefault
+        }.forEach { serverDao.deleteById(it.id) }
+        appPreferences.markDefaultLiberaCleaned()
+    }
+
+    private suspend fun migrateLegacyDefaultIdentitySuspend() {
+        val migrated = appPreferences.migrateLegacyDefaultIdentityIfNeeded()
+        if (!migrated) return
+        val updatedServers = serverDao.getAll().mapNotNull { srv ->
+            val newNick = if (srv.nick.isBlank() || srv.nick == "ViLLaiN") UserPreferencesSnapshot.DEFAULT_NICK else srv.nick
+            val newAlt = if (srv.altNick.isBlank() || srv.altNick == "FeaR") UserPreferencesSnapshot.DEFAULT_ALT_NICK else srv.altNick
+            val newIdent = if (srv.ident.isBlank() || srv.ident == "ViLLaiN") UserPreferencesSnapshot.DEFAULT_IDENT else srv.ident
+            val newReal = if (srv.realName.isBlank() || srv.realName == "ViLLaiN mIRC Android") UserPreferencesSnapshot.DEFAULT_REAL_NAME else srv.realName
+            if (newNick != srv.nick || newAlt != srv.altNick || newIdent != srv.ident || newReal != srv.realName) {
+                srv.copy(nick = newNick, altNick = newAlt, ident = newIdent, realName = newReal)
+            } else {
+                null
             }
-            if (updatedServers.isNotEmpty()) {
-                serverDao.insertAll(updatedServers)
+        }
+        if (updatedServers.isNotEmpty()) {
+            serverDao.insertAll(updatedServers)
+        }
+    }
+
+    private suspend fun ensureDefaultBdchatPresetSuspend() {
+        val prefs = runCatching { appPreferences.preferencesFlow.first() }.getOrElse { UserPreferencesSnapshot() }
+        val all = serverDao.getAll()
+        if (all.isEmpty()) {
+            val insertedId = serverDao.insert(
+                DefaultServerPresets.bdchatPrimary(
+                    nick = prefs.defaultNick,
+                    altNick = prefs.defaultAltNick,
+                    ident = prefs.defaultIdent,
+                    realName = prefs.defaultRealName,
+                )
+            )
+            _selectedServerId.value = insertedId
+            return
+        }
+        val normalized = all.mapNotNull { DefaultServerPresets.normalizeLegacyBdchatPreset(it) }
+        if (normalized.isNotEmpty()) {
+            serverDao.insertAll(normalized)
+        }
+        val effective = all.map { existing ->
+            normalized.firstOrNull { it.id == existing.id } ?: existing
+        }
+        if (effective.none { it.isDefault }) {
+            val bdchat = effective.firstOrNull {
+                it.host.equals(DefaultServerPresets.BDCHAT_HOST, ignoreCase = true)
+            }
+            if (bdchat != null) {
+                serverDao.insert(bdchat.copy(isDefault = true))
             }
         }
     }
@@ -407,18 +443,16 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    private fun maybeAutoConnectOnStartup() {
+    private suspend fun maybeAutoConnectOnStartupSuspend() {
         if (!autoConnectChecked.compareAndSet(false, true)) return
-        viewModelScope.launch {
-            val prefs = runCatching { appPreferences.preferencesFlow.first() }.getOrNull() ?: return@launch
-            if (!prefs.autoConnectOnStartup) return@launch
-            val savedServers = serverDao.getAll()
-            val toConnect = savedServers.filter { it.autoConnect }.ifEmpty {
-                listOfNotNull(savedServers.firstOrNull { it.isDefault } ?: savedServers.firstOrNull())
-            }
-            for (srv in toConnect) {
-                connectServer(srv.id)
-            }
+        val prefs = runCatching { appPreferences.preferencesFlow.first() }.getOrNull() ?: return
+        if (!prefs.autoConnectOnStartup) return
+        val savedServers = serverDao.getAll()
+        val toConnect = savedServers.filter { it.autoConnect }.ifEmpty {
+            listOfNotNull(savedServers.firstOrNull { it.isDefault } ?: savedServers.firstOrNull())
+        }
+        for (srv in toConnect) {
+            connectServer(srv.id)
         }
     }
 
@@ -1590,6 +1624,9 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             serverDao.deleteById(serverId)
             credentialVault.removeServerIdentifyPassword(serverId)
+            if (serverDao.getAll().isEmpty()) {
+                ensureDefaultBdchatPresetSuspend()
+            }
             refreshVaultEntries()
         }
     }

@@ -1,0 +1,85 @@
+package com.villain.mirc.core.storage.db
+
+import com.villain.mirc.core.storage.db.entity.ServerEntity
+import com.villain.mirc.core.storage.prefs.UserPreferencesSnapshot
+
+/**
+ * Built-in default IRC server presets for ViLLaiN Irc.
+ *
+ * BDCHAT (`irc.bdchat.com`) serves plaintext IRC on port 6667 (primary) and 7000 (alternate).
+ * TLS port 6697 is closed on `irc.bdchat.com`, so TLS defaults to disabled (`false`).
+ */
+object DefaultServerPresets {
+    const val BDCHAT_NAME = "BDCHAT"
+    const val BDCHAT_NETWORK = "BDCHAT"
+    const val BDCHAT_HOST = "irc.bdchat.com"
+    const val BDCHAT_PRIMARY_PORT = 6667
+    const val BDCHAT_ALT_PLAINTEXT_PORT = 7000
+    const val BDCHAT_USE_TLS = false
+
+    val BDCHAT_PLAINTEXT_PORTS: List<Int> = listOf(BDCHAT_PRIMARY_PORT, BDCHAT_ALT_PLAINTEXT_PORT)
+
+    private const val LEGACY_BDCHAT_NAME = "BdC Primary"
+    private const val LEGACY_BDCHAT_PORT = 9000
+    private const val CLOSED_TLS_PORT = 6697
+
+    fun bdchatPrimary(
+        nick: String = UserPreferencesSnapshot.DEFAULT_NICK,
+        altNick: String = UserPreferencesSnapshot.DEFAULT_ALT_NICK,
+        ident: String = UserPreferencesSnapshot.DEFAULT_IDENT,
+        realName: String = UserPreferencesSnapshot.DEFAULT_REAL_NAME,
+    ): ServerEntity = ServerEntity(
+        name = BDCHAT_NAME,
+        network = BDCHAT_NETWORK,
+        host = BDCHAT_HOST,
+        port = BDCHAT_PRIMARY_PORT,
+        useTls = BDCHAT_USE_TLS,
+        isDefault = true,
+        autoConnect = false,
+        nick = nick,
+        altNick = altNick,
+        ident = ident,
+        realName = realName,
+    )
+
+    fun bdchatAlternate(
+        nick: String = UserPreferencesSnapshot.DEFAULT_NICK,
+        altNick: String = UserPreferencesSnapshot.DEFAULT_ALT_NICK,
+        ident: String = UserPreferencesSnapshot.DEFAULT_IDENT,
+        realName: String = UserPreferencesSnapshot.DEFAULT_REAL_NAME,
+    ): ServerEntity = ServerEntity(
+        name = "$BDCHAT_NAME (Alt $BDCHAT_ALT_PLAINTEXT_PORT)",
+        network = BDCHAT_NETWORK,
+        host = BDCHAT_HOST,
+        port = BDCHAT_ALT_PLAINTEXT_PORT,
+        useTls = BDCHAT_USE_TLS,
+        isDefault = false,
+        autoConnect = false,
+        nick = nick,
+        altNick = altNick,
+        ident = ident,
+        realName = realName,
+    )
+
+    /**
+     * Upgrades legacy pre-seeded BDCHAT rows (`BdC Primary`, port `9000`, closed TLS port `6697`,
+     * or `useTls = true`) to the working default `BDCHAT` (`irc.bdchat.com:6667`, plaintext).
+     *
+     * Returns `null` if the server does not need migration (e.g., already on port 6667 or
+     * explicitly configured by the user on alternate plaintext port 7000, or another network).
+     */
+    fun normalizeLegacyBdchatPreset(server: ServerEntity): ServerEntity? {
+        if (!server.host.equals(BDCHAT_HOST, ignoreCase = true)) return null
+        val hasLegacyName = server.name.equals(LEGACY_BDCHAT_NAME, ignoreCase = true)
+        val hasLegacyOrBrokenPort = server.port == LEGACY_BDCHAT_PORT || server.port == CLOSED_TLS_PORT
+        val hasBrokenTls = server.useTls
+        if (!hasLegacyName && !hasLegacyOrBrokenPort && !hasBrokenTls) return null
+        return server.copy(
+            name = BDCHAT_NAME,
+            network = BDCHAT_NETWORK,
+            port = BDCHAT_PRIMARY_PORT,
+            useTls = BDCHAT_USE_TLS,
+            isDefault = true,
+        )
+    }
+}

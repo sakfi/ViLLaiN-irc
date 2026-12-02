@@ -5,11 +5,13 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.villain.mirc.core.storage.db.DefaultServerPresets
 import com.villain.mirc.core.storage.db.VillainMircDatabase
 import com.villain.mirc.core.storage.db.dao.ChannelDao
 import com.villain.mirc.core.storage.db.dao.ChatMessageDao
 import com.villain.mirc.core.storage.db.dao.ModerationConfigDao
 import com.villain.mirc.core.storage.db.dao.ServerDao
+import com.villain.mirc.core.storage.prefs.UserPreferencesSnapshot
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -31,6 +33,18 @@ object StorageModule {
             db.execSQL("ALTER TABLE servers ADD COLUMN identifyAccount TEXT NOT NULL DEFAULT ''")
             db.execSQL("ALTER TABLE servers ADD COLUMN nickServService TEXT NOT NULL DEFAULT 'NickServ'")
             db.execSQL("ALTER TABLE servers ADD COLUMN identifyDelayMs INTEGER NOT NULL DEFAULT 1200")
+            db.execSQL(
+                """
+                UPDATE servers
+                SET name = '${DefaultServerPresets.BDCHAT_NAME}',
+                    network = '${DefaultServerPresets.BDCHAT_NETWORK}',
+                    port = ${DefaultServerPresets.BDCHAT_PRIMARY_PORT},
+                    useTls = 0,
+                    isDefault = 1
+                WHERE LOWER(host) = '${DefaultServerPresets.BDCHAT_HOST}'
+                  AND (name = 'BdC Primary' OR port IN (9000, 6697) OR useTls = 1)
+                """.trimIndent()
+            )
         }
     }
 
@@ -46,11 +60,11 @@ object StorageModule {
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) {
                     super.onCreate(db)
-                    // Pre-seed default non-sensitive BDCHAT server entry (zero credentials)
+                    // Pre-seed default non-sensitive BDCHAT server entry (plaintext port 6667, zero credentials)
                     db.execSQL(
                         """
                         INSERT INTO servers (name, network, host, port, useTls, isDefault, autoConnect, nick, altNick, ident, realName)
-                        VALUES ('BdC Primary', 'BDCHAT', 'irc.bdchat.com', 9000, 0, 1, 0, 'V-irc_User', 'V-irc_User2', 'ViLLaiN_Irc', 'ViLLaiN Irc Android')
+                        VALUES ('${DefaultServerPresets.BDCHAT_NAME}', '${DefaultServerPresets.BDCHAT_NETWORK}', '${DefaultServerPresets.BDCHAT_HOST}', ${DefaultServerPresets.BDCHAT_PRIMARY_PORT}, 0, 1, 0, '${UserPreferencesSnapshot.DEFAULT_NICK}', '${UserPreferencesSnapshot.DEFAULT_ALT_NICK}', '${UserPreferencesSnapshot.DEFAULT_IDENT}', '${UserPreferencesSnapshot.DEFAULT_REAL_NAME}')
                         """.trimIndent()
                     )
                 }

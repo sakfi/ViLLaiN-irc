@@ -2158,7 +2158,7 @@ private fun ServersManagerDialog(
                     OutlinedTextField(
                         value = port,
                         onValueChange = { port = it },
-                        label = { Text("Port (6697 TLS / 6667 TCP)") },
+                        label = { Text("Port (6667 / 7000 TCP • 6697 TLS)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
@@ -2444,11 +2444,14 @@ private fun ServersManagerDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            if (autoJoinCount > 0 || srv.autoIdentifyEnabled) {
+                            if (srv.isDefault || autoJoinCount > 0 || srv.autoIdentifyEnabled) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
+                                    if (srv.isDefault) {
+                                        ServerFeatureBadge(text = "Default")
+                                    }
                                     if (autoJoinCount > 0) {
                                         ServerFeatureBadge(
                                             text = "Auto-Join ($autoJoinCount ${if (autoJoinCount == 1) "ch" else "chs"})",
