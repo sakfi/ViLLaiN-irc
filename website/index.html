@@ -3,327 +3,326 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#000000" />
-  <title>ViLLaiN Irc — Direct Android APK Download</title>
-  <meta name="description" content="Download the latest signed Android APK for ViLLaiN Irc — Modern IRCv3 & mSL-compatible IRC client for Android." />
-  <meta property="og:title" content="ViLLaiN Irc for Android" />
-  <meta property="og:description" content="Modern IRCv3 & mSL-compatible IRC client for Android. Direct signed APK download." />
+  <meta name="theme-color" content="#080B10" />
+  <title>ViLLaiN Irc — Native Android IRCv3 Client for BDCHAT</title>
+  <meta name="description" content="Download ViLLaiN Irc for Android — modern Kotlin & Jetpack Compose IRCv3 client with BDCHAT smart port fallback (6667/7000/9000), #bangladesh auto-join, @UDS_Radar defense, and GitHub auto-updates." />
+  <meta property="og:title" content="ViLLaiN Irc — Native Android IRC Client" />
+  <meta property="og:description" content="Zero-config BDCHAT connectivity, smart port fallback, @UDS_Radar defense, and signed direct APK downloads." />
   <meta property="og:image" content="logo.webp" />
   <link rel="icon" type="image/webp" href="logo.webp" />
-  <style>
-    :root {
-      --bg: #000000;
-      --surface: #0b0d12;
-      --surface-2: #12161f;
-      --border: #1e2533;
-      --text: #eef2f7;
-      --muted: #8b95a7;
-      --accent: #00e5ff;
-      --accent-dark: #00b8d4;
-      --green: #4caf50;
-    }
-
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-
-    html, body {
-      height: 100%;
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    body {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      min-height: 100dvh;
-      padding: 20px 16px;
-      background-image:
-        radial-gradient(circle at 50% 0%, rgba(0, 229, 255, 0.11), transparent 48%),
-        radial-gradient(circle at 80% 100%, rgba(76, 175, 80, 0.07), transparent 42%);
-    }
-
-    .card {
-      width: 100%;
-      max-width: 420px;
-      background: linear-gradient(180deg, rgba(18, 22, 31, 0.92), rgba(11, 13, 18, 0.98));
-      border: 1px solid var(--border);
-      border-radius: 24px;
-      padding: 32px 24px 26px;
-      text-align: center;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
-    }
-
-    .logo-wrap {
-      width: 104px;
-      height: 104px;
-      margin: 0 auto 18px;
-      border-radius: 24px;
-      padding: 6px;
-      background: radial-gradient(circle, rgba(0, 229, 255, 0.16), rgba(0, 0, 0, 0.6));
-      border: 1px solid rgba(0, 229, 255, 0.25);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .logo {
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
-      border-radius: 18px;
-      display: block;
-    }
-
-    h1 {
-      font-size: 1.75rem;
-      font-weight: 800;
-      letter-spacing: -0.02em;
-      margin-bottom: 8px;
-    }
-
-    .subtitle {
-      font-size: 0.94rem;
-      line-height: 1.45;
-      color: var(--muted);
-      margin-bottom: 24px;
-    }
-
-    .download-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 10px;
-      width: 100%;
-      padding: 15px 20px;
-      border-radius: 14px;
-      background: linear-gradient(135deg, var(--accent), var(--accent-dark));
-      color: #001014;
-      font-size: 1.02rem;
-      font-weight: 800;
-      text-decoration: none;
-      letter-spacing: 0.01em;
-      transition: transform 0.12s ease, filter 0.15s ease;
-      box-shadow: 0 10px 28px rgba(0, 229, 255, 0.24);
-    }
-
-    .download-btn:hover {
-      filter: brightness(1.07);
-    }
-
-    .download-btn:active {
-      transform: scale(0.985);
-    }
-
-    .meta {
-      margin-top: 16px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-wrap: wrap;
-      gap: 8px;
-      font-size: 0.82rem;
-      color: var(--muted);
-    }
-
-    .pill {
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      padding: 4px 10px;
-      color: var(--text);
-      font-weight: 600;
-    }
-
-    .pill.version {
-      color: var(--accent);
-      border-color: rgba(0, 229, 255, 0.28);
-    }
-
-    .fallback-link {
-      display: inline-block;
-      margin-top: 12px;
-      font-size: 0.82rem;
-      color: var(--muted);
-      text-decoration: none;
-    }
-
-    .fallback-link:hover {
-      color: var(--accent);
-      text-decoration: underline;
-    }
-
-    .tips {
-      margin-top: 24px;
-      padding: 14px 16px;
-      border-radius: 14px;
-      background: rgba(255, 255, 255, 0.025);
-      border: 1px solid var(--border);
-      text-align: left;
-    }
-
-    .tips-title {
-      font-size: 0.78rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--green);
-      margin-bottom: 8px;
-    }
-
-    .tips ol {
-      padding-left: 18px;
-      font-size: 0.84rem;
-      line-height: 1.5;
-      color: var(--muted);
-    }
-
-    .tips li + li {
-      margin-top: 4px;
-    }
-
-    .tips strong {
-      color: var(--text);
-      font-weight: 600;
-    }
-
-    footer {
-      margin-top: 20px;
-      font-size: 0.8rem;
-      color: var(--muted);
-      text-align: center;
-    }
-
-    footer a {
-      color: var(--text);
-      text-decoration: none;
-      font-weight: 600;
-    }
-
-    footer a:hover {
-      color: var(--accent);
-    }
-  </style>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <main class="card">
-    <div class="logo-wrap">
-      <img src="logo.webp" alt="ViLLaiN Irc Logo" class="logo" width="92" height="92" />
+  <div class="cyber-bg" aria-hidden="true"></div>
+
+  <!-- Sticky Glass Navbar -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="#" class="brand">
+        <img src="logo.webp" alt="ViLLaiN Irc Logo" width="34" height="34" />
+        <span>ViLLaiN Irc</span>
+        <span class="version-pill" id="navVersionPill">v1.0.5 Latest</span>
+      </a>
+
+      <nav class="nav-links" id="navLinks" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#demo">Live Demo</a>
+        <a href="#changelog">Changelog</a>
+        <a href="#install">Install Guide</a>
+        <a href="https://github.com/sakfi/ViLLaiN-irc" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+
+      <div class="nav-actions">
+        <a id="navDownloadBtn" class="btn btn-primary btn-sm" href="https://github.com/sakfi/ViLLaiN-irc/releases">
+          Download APK
+        </a>
+        <button class="menu-toggle" id="menuToggle" aria-label="Toggle Menu" aria-expanded="false">☰</button>
+      </div>
     </div>
+  </header>
 
-    <h1>ViLLaiN Irc</h1>
-    <p class="subtitle">Modern IRCv3 &amp; mSL-compatible IRC client for Android</p>
+  <main>
+    <!-- Hero + Live IRC Terminal Simulator -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">
+            <span class="pulse-dot"></span>
+            <span>Android 9–17 (API 27–37) &bull; Native Kotlin + Compose</span>
+          </div>
+          <h1>
+            Classic IRC Power.<br />
+            <span class="gradient-text">Built for BDCHAT on Android.</span>
+          </h1>
+          <p class="hero-sub">
+            Connect seamlessly to <code>irc.bdchat.com</code> and auto-join <code>#bangladesh</code> in one tap.
+            Engineered with smart port failover (<code>6667 → 7000 → 9000</code>), persistent Doze-proof sockets,
+            <code>@UDS_Radar</code> channel defense, and signed GitHub auto-updates.
+          </p>
 
-    <a
-      id="downloadBtn"
-      class="download-btn"
-      href="https://github.com/sakfi/ViLLaiN-irc/releases"
-      rel="noopener noreferrer"
-    >
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      <span id="downloadLabel">Download APK</span>
-    </a>
+          <div class="hero-cta">
+            <a id="heroDownloadBtn" class="btn btn-primary" href="https://github.com/sakfi/ViLLaiN-irc/releases">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span id="heroDownloadLabel">Download Latest APK</span>
+            </a>
+            <button id="openQrBtn" type="button" class="btn btn-secondary">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M4 4h6v6H4V4zm10 0h6v6h-6V4zM4 14h6v6H4v-6zm10 3h2v3h-2v-3zm4-3h2v6h-2v-6zm-4 0h2v2h-2v-2z" fill="currentColor"/>
+              </svg>
+              <span>Scan QR to Install</span>
+            </button>
+          </div>
 
-    <div class="meta" id="releaseMeta" aria-live="polite">
-      <span class="pill version" id="metaVersion">Checking latest release...</span>
-      <span class="pill" id="metaSize" hidden></span>
-      <span class="pill" id="metaDate" hidden></span>
-    </div>
+          <div class="release-stats" aria-live="polite">
+            <span class="stat-chip">Version: <strong id="statVersion">v1.0.5</strong></span>
+            <span class="stat-chip">APK Size: <strong id="statSize">2.41 MB</strong></span>
+            <span class="stat-chip">Downloads: <strong id="statDownloads">—</strong></span>
+          </div>
+        </div>
 
-    <a
-      class="fallback-link"
-      href="https://github.com/sakfi/ViLLaiN-irc/releases"
-      target="_blank"
-      rel="noopener noreferrer"
-    >
-      All releases &amp; changelog on GitHub &rarr;
-    </a>
+        <!-- Interactive Live IRC Terminal Simulator -->
+        <div class="terminal-card" id="demo">
+          <div class="terminal-header">
+            <div class="terminal-title">
+              <span class="dots"><span></span><span></span><span></span></span>
+              <span id="simChannelTitle">#bangladesh &bull; BDCHAT</span>
+            </div>
+            <div class="terminal-badges">
+              <span class="net-badge" id="simPortBadge">6667 &bull; 28ms</span>
+              <button type="button" class="replay-btn" id="replaySimBtn">↻ Replay</button>
+            </div>
+          </div>
 
-    <section class="tips" aria-label="Android Installation Steps">
-      <div class="tips-title">2-Step Android Install</div>
-      <ol>
-        <li>Tap the downloaded <strong>.apk</strong> file from your notification shade or Files app.</li>
-        <li>If prompted, allow <strong>Install unknown apps</strong> for your browser, then tap <strong>Install</strong>.</li>
-      </ol>
+          <div class="terminal-body" id="simLog" role="log" aria-live="polite"></div>
+
+          <div class="quick-cmds">
+            <button type="button" class="cmd-chip" data-cmd="/help">/help</button>
+            <button type="button" class="cmd-chip" data-cmd="/whois Vill_User">/whois Vill_User</button>
+            <button type="button" class="cmd-chip" data-cmd="/port">/port</button>
+            <button type="button" class="cmd-chip" data-cmd="/clonescan">/clonescan</button>
+            <button type="button" class="cmd-chip" data-cmd="Salam everyone!">Say Hi</button>
+          </div>
+
+          <form class="terminal-input-row" id="simForm" autocomplete="off">
+            <input
+              id="simInput"
+              type="text"
+              placeholder="Try /help, /whois Vill_User, /port or type a message..."
+              aria-label="Simulated IRC command or message"
+            />
+            <button type="submit" class="btn btn-primary btn-sm">Send</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Feature Bento Grid -->
+    <section id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-label">Core Capabilities</div>
+          <h2>Engineered for Reliability on Mobile Networks</h2>
+          <p>Pure native Kotlin coroutines, Material 3 OLED ergonomics, and battle-tested BDCHAT moderation — zero bloat, zero ads.</p>
+        </div>
+
+        <div class="bento-grid">
+          <!-- Smart Port Fallback -->
+          <article class="bento-card span-7">
+            <div class="bento-top">
+              <div class="bento-icon">⚡</div>
+              <span class="bento-tag">Auto Failover</span>
+            </div>
+            <h3>Smart BDCHAT Port Fallback (6667 → 7000 → 9000)</h3>
+            <p>
+              Starts on <code>irc.bdchat.com:6667</code> and automatically cycles through backup ports <code>7000</code> and <code>9000</code> if a port is blocked by carrier firewalls or times out during handshake.
+            </p>
+            <div class="port-stepper" id="portStepper">
+              <span class="port-node connected" data-port="6667">● 6667 Primary</span>
+              <span class="port-arrow">→</span>
+              <span class="port-node" data-port="7000">○ 7000 Backup</span>
+              <span class="port-arrow">→</span>
+              <span class="port-node" data-port="9000">○ 9000 Fallback</span>
+            </div>
+            <div class="mini-demo-row">
+              <span id="portDemoStatus">Connected on irc.bdchat.com:6667</span>
+              <button type="button" class="replay-btn" id="simulateFailoverBtn">Simulate Timeout</button>
+            </div>
+          </article>
+
+          <!-- Zero-Config Onboarding -->
+          <article class="bento-card span-5">
+            <div class="bento-top">
+              <div class="bento-icon">🚀</div>
+              <span class="bento-tag">1-Tap Ready</span>
+            </div>
+            <h3>Zero-Config Onboarding</h3>
+            <p>
+              Pre-loaded <strong>BDCHAT</strong> profile with clean default identity (<code>Vill_User</code> / <code>Vill_user2</code>), randomized <code>433</code> collision recovery, and instant <code>#bangladesh</code> auto-join on <code>001</code> welcome.
+            </p>
+            <div class="pill-list">
+              <span class="mono-pill">irc.bdchat.com</span>
+              <span class="mono-pill">#bangladesh</span>
+              <span class="mono-pill">Vill_User</span>
+              <span class="mono-pill">NickServ / SASL</span>
+            </div>
+          </article>
+
+          <!-- GitHub Auto-Updater -->
+          <article class="bento-card span-4">
+            <div class="bento-top">
+              <div class="bento-icon">🔄</div>
+              <span class="bento-tag">Signed Releases</span>
+            </div>
+            <h3>GitHub Auto-Updater</h3>
+            <p>
+              Built-in update checker queries GitHub Releases, displays exact structured release notes, and installs <code>apksigner</code>-verified signed APKs via Android <code>FileProvider</code>.
+            </p>
+          </article>
+
+          <!-- Clean Session Control -->
+          <article class="bento-card span-4">
+            <div class="bento-top">
+              <div class="bento-icon">🛡️</div>
+              <span class="bento-tag">ForegroundService</span>
+            </div>
+            <h3>Clean Session Control</h3>
+            <p>
+              Doze-resilient <code>remoteMessaging</code> Foreground Service with Wi-Fi ↔ 5G handoff recovery, 60s <code>PING/PONG</code> watchdog, and a confirmation-guarded <strong>Exit</strong> button that sends clean <code>QUIT</code> frames.
+            </p>
+          </article>
+
+          <!-- @UDS_Radar & Passive DCC -->
+          <article class="bento-card span-4">
+            <div class="bento-top">
+              <div class="bento-icon">📡</div>
+              <span class="bento-tag">Defense + DCC</span>
+            </div>
+            <h3>@UDS_Radar &amp; Passive DCC</h3>
+            <p>
+              Pure-Kotlin flood, invite, leetspeak profanity, and 8-hex token ban suite with <code>0–100</code> threat radar — plus CGNAT-safe Passive/Reverse DCC via <code>MediaStore</code>.
+            </p>
+            <div class="threat-bar-wrap" aria-hidden="true">
+              <div class="threat-bar-fill"></div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live GitHub Releases & Expandable Changelog -->
+    <section id="changelog">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-label">Release History</div>
+          <h2>Live GitHub Releases &amp; Changelog</h2>
+          <p>Pulled directly from <code>sakfi/ViLLaiN-irc</code> Releases — matching the exact release notes displayed inside the in-app updater.</p>
+        </div>
+
+        <div class="release-highlight" id="latestReleaseBanner">
+          <div>
+            <div class="section-label" style="margin-bottom:4px;">Latest Signed Build</div>
+            <h3 id="bannerReleaseTitle">ViLLaiN Irc v1.0.5</h3>
+            <p id="bannerReleaseSub" style="color:var(--muted);font-size:0.88rem;margin-top:4px;">
+              Signed Release APK &bull; Verified via apksigner
+            </p>
+          </div>
+          <a id="bannerDownloadBtn" class="btn btn-primary" href="https://github.com/sakfi/ViLLaiN-irc/releases">
+            Download APK
+          </a>
+        </div>
+
+        <div class="accordion" id="releasesAccordion" aria-live="polite">
+          <!-- Populated dynamically from GitHub API with static fallback -->
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive 3-Step Android Installation Guide -->
+    <section id="install">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-label">Quick Setup</div>
+          <h2>Install on Android in 3 Steps</h2>
+          <p>Direct signed APK install — works on Android 9 through Android 17 (API 27–37).</p>
+        </div>
+
+        <div class="install-shell">
+          <div class="step-tabs" role="tablist">
+            <button type="button" class="step-tab active" data-step="0" role="tab" aria-selected="true">
+              <span class="step-num">STEP 01</span>
+              <strong>Download Signed APK</strong>
+            </button>
+            <button type="button" class="step-tab" data-step="1" role="tab" aria-selected="false">
+              <span class="step-num">STEP 02</span>
+              <strong>Allow Unknown Apps</strong>
+            </button>
+            <button type="button" class="step-tab" data-step="2" role="tab" aria-selected="false">
+              <span class="step-num">STEP 03</span>
+              <strong>Connect to #bangladesh</strong>
+            </button>
+          </div>
+
+          <div class="step-panel">
+            <div>
+              <h3 id="stepTitle">1. Download the Signed Release APK</h3>
+              <p id="stepDesc">
+                Tap the Download APK button on this page (or scan the QR code from your phone). The signed <code>ViLLaiN-Irc-release.apk</code> (~2.4 MB) saves directly to your Downloads folder.
+              </p>
+              <div class="step-nav">
+                <button type="button" class="btn btn-secondary btn-sm" id="prevStepBtn">← Previous</button>
+                <button type="button" class="btn btn-primary btn-sm" id="nextStepBtn">Next Step →</button>
+              </div>
+            </div>
+            <div class="step-mockup" id="stepMockup">
+              <div style="color:var(--cyan);font-weight:700;margin-bottom:6px;">[Chrome / Files]</div>
+              <div>Downloading ViLLaiN-Irc-v1.0.5-release.apk</div>
+              <div style="color:#69f0ae;margin-top:4px;">✓ 2.41 MB &bull; Signed &amp; Verified</div>
+              <div style="color:var(--muted);margin-top:8px;">Tap file notification to open Android Package Installer.</div>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
   </main>
 
   <footer>
-    Built by <a href="https://github.com/sakfi/ViLLaiN-irc" target="_blank" rel="noopener noreferrer">SakFi (ViLLaiN)</a>
-    &middot; Android 9&ndash;17 (API 27&ndash;37)
+    <div class="container footer-inner">
+      <div>
+        Built by <a href="https://github.com/sakfi" target="_blank" rel="noopener noreferrer">SakFi (ViLLaiN)</a>
+        &middot; Open-source native Kotlin IRC client
+      </div>
+      <div style="display:flex;gap:18px;flex-wrap:wrap;">
+        <a href="https://github.com/sakfi/ViLLaiN-irc" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+        <a href="https://github.com/sakfi/ViLLaiN-irc/releases" target="_blank" rel="noopener noreferrer">All Releases</a>
+        <a href="#install">Install Guide</a>
+      </div>
+    </div>
   </footer>
 
-  <script>
-    (function () {
-      const API_URL = "https://api.github.com/repos/sakfi/ViLLaiN-irc/releases/latest";
-      const RELEASES_URL = "https://github.com/sakfi/ViLLaiN-irc/releases";
+  <!-- QR Code Download Modal -->
+  <div class="modal-backdrop" id="qrModal" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle">
+    <div class="modal-card">
+      <button type="button" class="modal-close" id="closeQrBtn" aria-label="Close QR Modal">✕</button>
+      <h3 id="qrModalTitle" style="font-size:1.2rem;font-weight:800;">Scan to Install on Android</h3>
+      <p style="color:var(--muted);font-size:0.86rem;margin-top:6px;">
+        Point your Android camera at this QR code to download the latest signed APK directly.
+      </p>
+      <div class="qr-frame">
+        <img id="qrImage" src="" alt="QR code for latest ViLLaiN Irc APK" width="204" height="204" />
+      </div>
+      <div class="modal-url" id="qrUrlLabel">https://github.com/sakfi/ViLLaiN-irc/releases</div>
+      <div style="display:flex;gap:10px;justify-content:center;">
+        <button type="button" class="btn btn-secondary btn-sm" id="copyQrLinkBtn">Copy APK Link</button>
+        <a id="qrDirectBtn" class="btn btn-primary btn-sm" href="https://github.com/sakfi/ViLLaiN-irc/releases">Open Link</a>
+      </div>
+    </div>
+  </div>
 
-      const btn = document.getElementById("downloadBtn");
-      const label = document.getElementById("downloadLabel");
-      const metaVersion = document.getElementById("metaVersion");
-      const metaSize = document.getElementById("metaSize");
-      const metaDate = document.getElementById("metaDate");
-
-      async function loadLatestRelease() {
-        try {
-          const res = await fetch(API_URL, {
-            headers: { Accept: "application/vnd.github+json" },
-            cache: "no-store",
-          });
-          if (!res.ok) throw new Error("GitHub API status " + res.status);
-
-          const release = await res.json();
-          const assets = Array.isArray(release.assets) ? release.assets : [];
-          const apk =
-            assets.find((a) => a.name && a.name.endsWith("-release.apk")) ||
-            assets.find((a) => a.name && a.name.endsWith(".apk"));
-
-          if (release.tag_name) {
-            metaVersion.textContent = release.tag_name;
-          } else {
-            metaVersion.textContent = "Latest Release";
-          }
-
-          if (release.published_at) {
-            const dt = new Date(release.published_at);
-            if (!isNaN(dt.getTime())) {
-              metaDate.textContent = dt.toLocaleDateString(undefined, {
-                year: "numeric",
-                month: "short",
-                day: "numeric",
-              });
-              metaDate.hidden = false;
-            }
-          }
-
-          if (apk && apk.browser_download_url) {
-            btn.href = apk.browser_download_url;
-            btn.setAttribute("download", apk.name || "ViLLaiN-Irc.apk");
-            label.textContent = "Download APK (" + (release.tag_name || "Latest") + ")";
-            if (typeof apk.size === "number" && apk.size > 0) {
-              metaSize.textContent = (apk.size / (1024 * 1024)).toFixed(2) + " MB";
-              metaSize.hidden = false;
-            }
-          } else {
-            btn.href = release.html_url || RELEASES_URL;
-            label.textContent = "Open GitHub Releases";
-          }
-        } catch (_err) {
-          btn.href = RELEASES_URL;
-          metaVersion.textContent = "GitHub Releases";
-        }
-      }
-
-      loadLatestRelease();
-    })();
-  </script>
+  <script src="app.js"></script>
 </body>
 </html>
