@@ -1,6 +1,6 @@
 (() => {
   const REPO = "sakfi/ViLLaiN-irc";
-  const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=8`;
+  const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=100`;
   const RELEASES_PAGE = `https://github.com/${REPO}/releases`;
 
   const FALLBACK_RELEASES = [
@@ -18,11 +18,11 @@
         },
       ],
       body: `### Added
-- **Exit Confirmation Dialog:** Added a confirmation dialog (\`Exit ViLLaiN Irc?\`) when tapping **Exit** in the navigation drawer to prevent accidental disconnection.
+- **Exit Confirmation Dialog:** Added a confirmation dialog (\`Exit ViLLaiN Irc?\`) when tapping **Exit** in the navigation drawer.
 
 ### Changed
-- **Default Identity & Automatic Migration (\`Vill_User\` / \`Vill_user2\`):** Clean default identity with automatic v3 migration preserving custom nicks.
-- **Randomized \`433\` Nick Collision Fallback:** Appends random two-digit suffixes (\`10–99\`) when both primary and alternate nicks are in use.`,
+- **Default Identity (\`Vill_User\` / \`Vill_user2\`):** Clean default identity with automatic v3 migration preserving custom nicks.
+- **Randomized \`433\` Nick Collision Fallback:** Appends random two-digit suffixes (\`10–99\`) when primary and alternate nicks are in use.`,
     },
     {
       tag_name: "v1.0.4",
@@ -52,6 +52,19 @@
   let latestApkUrl = RELEASES_PAGE;
   let latestTag = "v1.0.5";
 
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function nowHHMM() {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+
   // ---------------------------------------------------------------------------
   // 1. Mobile Nav Toggle
   // ---------------------------------------------------------------------------
@@ -69,62 +82,173 @@
   });
 
   // ---------------------------------------------------------------------------
-  // 2. Live IRC Terminal Simulator
+  // 2. Authentic mIRC Switchbar & Continuously Playing Live BDCHAT Feed
   // ---------------------------------------------------------------------------
   const simLog = document.getElementById("simLog");
   const simForm = document.getElementById("simForm");
   const simInput = document.getElementById("simInput");
   const simPortBadge = document.getElementById("simPortBadge");
   const replaySimBtn = document.getElementById("replaySimBtn");
+  const liveToggleBtn = document.getElementById("liveToggleBtn");
+  const liveToggleLabel = document.getElementById("liveToggleLabel");
+  const switchTabs = Array.from(document.querySelectorAll(".switch-tab"));
 
   let simNick = "Vill_User";
   let simPort = 6667;
-  let simTimers = [];
+  let simLatency = 28;
+  let activeTab = "channel"; // "status" | "channel"
+  let isLive = true;
+  let bootTimers = [];
+  let streamTimer = null;
+  let streamIndex = 0;
 
-  function nowHHMM() {
-    const d = new Date();
-    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const buffers = {
+    status: [],
+    channel: [],
+  };
+
+  function pushLine(tabName, html) {
+    const entry = `<span class="log-ts">[${nowHHMM()}]</span>${html}`;
+    const list = buffers[tabName];
+    list.push(entry);
+    if (list.length > 120) list.shift();
+    if (tabName === activeTab) {
+      appendDomLine(entry);
+    }
   }
 
-  function escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
-  function appendSimLine(html) {
+  function appendDomLine(entryHtml) {
     if (!simLog) return;
     const div = document.createElement("div");
     div.className = "log-line";
-    div.innerHTML = `<span class="log-ts">[${nowHHMM()}]</span>${html}`;
+    div.innerHTML = entryHtml;
     simLog.appendChild(div);
+    while (simLog.childNodes.length > 120) {
+      simLog.removeChild(simLog.firstChild);
+    }
     simLog.scrollTop = simLog.scrollHeight;
   }
 
-  function playBootSequence() {
-    simTimers.forEach(clearTimeout);
-    simTimers = [];
-    if (simLog) simLog.innerHTML = "";
-    simPort = 6667;
-    if (simPortBadge) simPortBadge.textContent = "6667 • 28ms";
+  function renderActiveBuffer() {
+    if (!simLog) return;
+    simLog.innerHTML = "";
+    buffers[activeTab].forEach(appendDomLine);
+  }
 
-    const steps = [
-      [150, `<span class="log-sys">* Connecting to irc.bdchat.com:6667 (BDCHAT)...</span>`],
-      [650, `<span class="log-sys">* Socket connected (KeepAlive + ForegroundService active)</span>`],
-      [1100, `<span class="log-warn">&lt;- PING :happy.bdchat.com (pre-reg cookie)</span>`],
-      [1450, `<span class="log-ok">-&gt; PONG :happy.bdchat.com</span>`],
-      [1900, `<span class="log-ok">* 001 Welcome to the BDCHAT IRC Network, ${escapeHtml(simNick)}!</span>`],
-      [2350, `<span class="log-sys">* Auto-joining #bangladesh...</span>`],
-      [2800, `<span class="log-ok">* Now talking in #bangladesh (Topic: Official BDCHAT Room)</span>`],
-      [3300, `<span class="log-nick-other">&lt;@ViLLaiN&gt;</span> Welcome to #bangladesh! Type <span class="log-sys">/help</span> or <span class="log-sys">/port</span> below.`],
+  switchTabs.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeTab = btn.dataset.tab === "status" ? "status" : "channel";
+      switchTabs.forEach((t) => {
+        const isAct = t.dataset.tab === activeTab;
+        t.classList.toggle("active", isAct);
+        t.setAttribute("aria-selected", String(isAct));
+      });
+      renderActiveBuffer();
+    });
+  });
+
+  function updateLatencyBadge(port, ms) {
+    simPort = port;
+    simLatency = ms;
+    if (simPortBadge) simPortBadge.textContent = `${simPort} • ${simLatency}ms`;
+  }
+
+  const LIVE_STREAM_EVENTS = [
+    () => {
+      pushLine("channel", `<span class="log-ok">* JOIN:</span> <span class="log-member">DhakaBoy</span> (~uid@BDCHAT-4A19F2C0.IP) joined #bangladesh`);
+    },
+    () => {
+      pushLine("channel", `<span class="log-member">&lt;DhakaBoy&gt;</span> Assalamu alaikum everyone! New Android app is super fast`);
+    },
+    () => {
+      pushLine("channel", `<span class="log-op">&lt;@ViLLaiN&gt;</span> Walaikum assalam DhakaBoy — glad ${escapeHtml(latestTag)} is running smooth on mobile.`);
+    },
+    () => {
+      const ms = 22 + Math.floor(Math.random() * 17);
+      updateLatencyBadge(simPort, ms);
+      pushLine("status", `<span class="log-warn">&lt;- PING :happy.bdchat.com</span> <span class="log-ok">→ PONG (${ms}ms)</span>`);
+      pushLine("channel", `<span class="log-warn">* [Watchdog]</span> Keepalive PONG from happy.bdchat.com (${ms}ms on port ${simPort})`);
+    },
+    () => {
+      pushLine("channel", `<span class="log-op">&lt;@UDS_Radar&gt;</span> [SCAN] #bangladesh IAL 100% synced • 0 clones • flood guard armed`);
+    },
+    () => {
+      pushLine("channel", `<span class="log-member">&lt;Arif_BD&gt;</span> Anyone testing port fallback on 5G? Switched Wi-Fi → 5G without dropping`);
+    },
+    () => {
+      pushLine("channel", `<span class="log-op">&lt;@ViLLaiN&gt;</span> Yup, ForegroundService + 6667→7000→9000 failover handles handoffs automatically.`);
+    },
+    () => {
+      pushLine("channel", `<span class="log-op">&lt;@UDS_Radar&gt;</span> [BLOCK] Blocked spam invite link from Guest9182 (score 75/100) — timed ban 1800s`);
+    },
+    () => {
+      pushLine("channel", `<span class="log-quit">* QUIT:</span> Guest9182 (Kicked by @UDS_Radar: Unauthorized invite/ad link)`);
+    },
+    () => {
+      pushLine("channel", `<span class="log-member">&lt;Nadia_99&gt;</span> Love the matte dark OLED theme, zero lag even when room is busy`);
+    },
+    () => {
+      const ms = 24 + Math.floor(Math.random() * 14);
+      updateLatencyBadge(simPort, ms);
+      pushLine("status", `<span class="log-warn">&lt;- PING :happy.bdchat.com</span> <span class="log-ok">→ PONG (${ms}ms)</span>`);
+      pushLine("channel", `<span class="log-ok">* [Auto-Updater]</span> Verified signed release ${escapeHtml(latestTag)} on GitHub Releases`);
+    },
+  ];
+
+  function scheduleNextStreamTick() {
+    clearTimeout(streamTimer);
+    if (!isLive) return;
+    const delay = 2500 + Math.floor(Math.random() * 1500);
+    streamTimer = setTimeout(() => {
+      if (!isLive) return;
+      const fn = LIVE_STREAM_EVENTS[streamIndex % LIVE_STREAM_EVENTS.length];
+      streamIndex++;
+      fn();
+      scheduleNextStreamTick();
+    }, delay);
+  }
+
+  function playBootSequence() {
+    bootTimers.forEach(clearTimeout);
+    bootTimers = [];
+    clearTimeout(streamTimer);
+    buffers.status = [];
+    buffers.channel = [];
+    streamIndex = 0;
+    updateLatencyBadge(6667, 28);
+    renderActiveBuffer();
+
+    const bootSteps = [
+      [120, "status", `<span class="log-warn">* Connecting to irc.bdchat.com:6667 (BDCHAT)...</span>`],
+      [120, "channel", `<span class="log-warn">* Connecting to irc.bdchat.com:6667 (BDCHAT)...</span>`],
+      [520, "status", `<span class="log-ok">* TCP socket established (ForegroundService: remoteMessaging)</span>`],
+      [900, "status", `<span class="log-warn">&lt;- PING :happy.bdchat.com (pre-reg cookie)</span>`],
+      [1150, "status", `<span class="log-ok">-&gt; PONG :happy.bdchat.com</span>`],
+      [1550, "status", `<span class="log-ok">* 001 Welcome to the BDCHAT IRC Network, ${escapeHtml(simNick)}!</span>`],
+      [1550, "channel", `<span class="log-ok">* 001 Welcome to BDCHAT, ${escapeHtml(simNick)}! (happy.bdchat.com)</span>`],
+      [2000, "channel", `<span class="log-ok">* JOIN: Auto-joining #bangladesh...</span>`],
+      [2450, "channel", `<span class="log-ok">* Now talking in #bangladesh (Topic: Official BDCHAT Room)</span>`],
+      [2900, "channel", `<span class="log-op">&lt;@ViLLaiN&gt;</span> Welcome to #bangladesh! Type <span class="log-warn">/help</span>, <span class="log-warn">/whois Vill_User</span>, or <span class="log-warn">/port</span> below.`],
     ];
 
-    steps.forEach(([delay, html]) => {
-      simTimers.push(setTimeout(() => appendSimLine(html), delay));
+    bootSteps.forEach(([ms, tab, html]) => {
+      bootTimers.push(setTimeout(() => pushLine(tab, html), ms));
     });
+
+    bootTimers.push(setTimeout(() => scheduleNextStreamTick(), 3400));
   }
+
+  liveToggleBtn?.addEventListener("click", () => {
+    isLive = !isLive;
+    liveToggleBtn.classList.toggle("paused", !isLive);
+    liveToggleBtn.setAttribute("aria-pressed", String(isLive));
+    if (liveToggleLabel) liveToggleLabel.textContent = isLive ? "LIVE" : "PAUSED";
+    if (isLive) {
+      scheduleNextStreamTick();
+    } else {
+      clearTimeout(streamTimer);
+    }
+  });
 
   function handleSimCommand(raw) {
     const text = raw.trim();
@@ -136,41 +260,44 @@
       const args = parts.slice(1).join(" ");
 
       if (cmd === "help") {
-        appendSimLine(`<span class="log-sys">* Commands: /help, /whois &lt;nick&gt;, /port, /clonescan, /nick &lt;name&gt;, /me &lt;action&gt;, /clear</span>`);
+        pushLine(activeTab, `<span class="log-warn">* Commands:</span> /help, /whois &lt;nick&gt;, /port, /clonescan, /nick &lt;name&gt;, /me &lt;action&gt;, /clear`);
       } else if (cmd === "whois") {
         const target = args || simNick;
-        appendSimLine(`<span class="log-sys">* [WHOIS] ${escapeHtml(target)} (${escapeHtml(target.toLowerCase())}@bdchat.mobile.ip) — ViLLaiN Irc Android</span>`);
-        appendSimLine(`<span class="log-ok">* [WHOIS] Channels: #bangladesh | Server: happy.bdchat.com | Idle: 0s</span>`);
+        pushLine(activeTab, `<span class="log-warn">* [WHOIS]</span> ${escapeHtml(target)} (${escapeHtml(target.toLowerCase())}@BDCHAT-Mobile.IP) — ViLLaiN Irc Android`);
+        pushLine(activeTab, `<span class="log-ok">* [WHOIS]</span> Channels: #bangladesh | Server: happy.bdchat.com | Idle: 0s`);
       } else if (cmd === "port") {
         const order = [6667, 7000, 9000];
         const nextPort = order[(order.indexOf(simPort) + 1) % order.length];
-        appendSimLine(`<span class="log-warn">* Port ${simPort} fallback test → switching to irc.bdchat.com:${nextPort}...</span>`);
-        simPort = nextPort;
-        if (simPortBadge) simPortBadge.textContent = `${simPort} • ${22 + (simPort % 19)}ms`;
+        pushLine("status", `<span class="log-warn">* Port ${simPort} failover → connecting irc.bdchat.com:${nextPort}...</span>`);
+        pushLine("channel", `<span class="log-warn">* Port ${simPort} failover → switching to irc.bdchat.com:${nextPort}...</span>`);
+        const nextMs = 22 + (nextPort % 17);
+        updateLatencyBadge(nextPort, nextMs);
         setTimeout(() => {
-          appendSimLine(`<span class="log-ok">* Reconnected cleanly on irc.bdchat.com:${simPort} (#bangladesh synced)</span>`);
+          pushLine("status", `<span class="log-ok">* Reconnected on irc.bdchat.com:${nextPort} (${nextMs}ms)</span>`);
+          pushLine("channel", `<span class="log-ok">* Reconnected cleanly on port ${nextPort} — #bangladesh synced</span>`);
         }, 420);
       } else if (cmd === "clonescan") {
-        appendSimLine(`<span class="log-sys">* Scanning IAL hosts in #bangladesh...</span>`);
+        pushLine("channel", `<span class="log-op">&lt;@UDS_Radar&gt;</span> Scanning IAL hosts in #bangladesh...`);
         setTimeout(() => {
-          appendSimLine(`<span class="log-ok">* [UDS] 0 clones detected in #bangladesh (IAL 100% synced)</span>`);
+          pushLine("channel", `<span class="log-ok">* [UDS] 0 clones detected in #bangladesh (IAL 100% synced)</span>`);
         }, 350);
       } else if (cmd === "nick" && args) {
         const old = simNick;
         simNick = args.split(/\s+/)[0].slice(0, 20);
-        appendSimLine(`<span class="log-ok">* ${escapeHtml(old)} is now known as ${escapeHtml(simNick)}</span>`);
+        pushLine("channel", `<span class="log-ok">* ${escapeHtml(old)} is now known as ${escapeHtml(simNick)}</span>`);
       } else if (cmd === "me" && args) {
-        appendSimLine(`<span class="log-action">* ${escapeHtml(simNick)} ${escapeHtml(args)}</span>`);
+        pushLine("channel", `<span class="log-action">* ${escapeHtml(simNick)} ${escapeHtml(args)}</span>`);
       } else if (cmd === "clear") {
-        if (simLog) simLog.innerHTML = "";
+        buffers[activeTab] = [];
+        renderActiveBuffer();
       } else {
-        appendSimLine(`<span class="log-warn">* Unknown command /${escapeHtml(cmd)}. Try /help.</span>`);
+        pushLine(activeTab, `<span class="log-quit">* Unknown command /${escapeHtml(cmd)}. Try /help.</span>`);
       }
     } else {
-      appendSimLine(`<span class="log-nick">&lt;${escapeHtml(simNick)}&gt;</span> ${escapeHtml(text)}`);
+      pushLine("channel", `<span class="log-nick">&lt;${escapeHtml(simNick)}&gt;</span> ${escapeHtml(text)}`);
       if (/hi|hello|salam|hey/i.test(text)) {
         setTimeout(() => {
-          appendSimLine(`<span class="log-nick-other">&lt;@ViLLaiN&gt;</span> Walaikum Assalam ${escapeHtml(simNick)}! Download ${escapeHtml(latestTag)} to join live.`);
+          pushLine("channel", `<span class="log-op">&lt;@ViLLaiN&gt;</span> Walaikum Assalam ${escapeHtml(simNick)}! Grab ${escapeHtml(latestTag)} to join live.`);
         }, 550);
       }
     }
@@ -228,7 +355,7 @@
     setTimeout(() => {
       portNodes[2].classList.remove("active");
       portNodes[2].classList.add("connected");
-      portDemoStatus.textContent = "✓ Connected on irc.bdchat.com:9000 (auto-joined #bangladesh)";
+      portDemoStatus.textContent = "✓ Connected on irc.bdchat.com:9000 (#bangladesh joined)";
       failoverRunning = false;
       simulateFailoverBtn.disabled = false;
     }, 2800);
@@ -241,26 +368,26 @@
     {
       title: "1. Download the Signed Release APK",
       desc: `Tap the Download APK button on this page (or scan the QR code from your phone). The signed <code>ViLLaiN-Irc-release.apk</code> (~2.4 MB) saves directly to your Android Downloads folder.`,
-      mockup: `<div style="color:var(--cyan);font-weight:700;margin-bottom:6px;">[Chrome / Files]</div>
-        <div>Downloading ViLLaiN-Irc-${latestTag}-release.apk</div>
-        <div style="color:#69f0ae;margin-top:4px;">✓ 2.41 MB &bull; Signed &amp; apksigner Verified</div>
+      mockup: () => `<div style="color:var(--crimson-hover);font-weight:700;margin-bottom:6px;">[Chrome / Files]</div>
+        <div>Downloading ViLLaiN-Irc-${escapeHtml(latestTag)}-release.apk</div>
+        <div style="color:var(--emerald);margin-top:4px;">✓ 2.41 MB &bull; Signed &amp; apksigner Verified</div>
         <div style="color:var(--muted);margin-top:8px;">Tap the download notification to launch Android Package Installer.</div>`,
     },
     {
-      title: "2. Allow \"Install Unknown Apps\"",
+      title: '2. Allow "Install Unknown Apps"',
       desc: `Because ViLLaiN Irc is distributed directly via GitHub Releases, Android may prompt you once to allow your browser or Files app to install APKs. Toggle <strong>Allow from this source</strong> and tap <strong>Install</strong>.`,
-      mockup: `<div style="color:var(--amber);font-weight:700;margin-bottom:6px;">[Android Settings]</div>
+      mockup: () => `<div style="color:var(--amber);font-weight:700;margin-bottom:6px;">[Android Settings]</div>
         <div>Install unknown apps &rarr; Chrome</div>
-        <div style="color:#69f0ae;margin-top:6px;">[●] Allow from this source</div>
+        <div style="color:var(--emerald);margin-top:6px;">[●] Allow from this source</div>
         <div style="color:var(--muted);margin-top:8px;">One-time Android security check. Future in-app updates work automatically.</div>`,
     },
     {
       title: "3. Open ViLLaiN Irc & Tap Connect",
-      desc: `Launch <strong>ViLLaiN Irc</strong> — <strong>BDCHAT</strong> (<code>irc.bdchat.com:6667</code>) with automatic <code>7000/9000</code> fallback and <code>#bangladesh</code> auto-join is already pre-configured. Tap <strong>Connect</strong> and start chatting!`,
-      mockup: `<div style="color:var(--cyan);font-weight:700;margin-bottom:6px;">[ViLLaiN Irc]</div>
+      desc: `Launch <strong>ViLLaiN Irc</strong> — <strong>BDCHAT</strong> (<code>irc.bdchat.com:6667</code>) with automatic <code>7000/9000</code> fallback and <code>#bangladesh</code> auto-join is pre-configured. Tap <strong>Connect</strong> and start chatting!`,
+      mockup: () => `<div style="color:var(--crimson-hover);font-weight:700;margin-bottom:6px;">[ViLLaiN Irc]</div>
         <div>Server: BDCHAT (6667 &rarr; 7000 &rarr; 9000)</div>
         <div>Identity: Vill_User / Vill_user2</div>
-        <div style="color:#69f0ae;margin-top:6px;">✓ Auto-joined #bangladesh</div>`,
+        <div style="color:var(--emerald);margin-top:6px;">✓ Auto-joined #bangladesh</div>`,
     },
   ];
 
@@ -282,7 +409,7 @@
     });
     if (stepTitle) stepTitle.textContent = data.title;
     if (stepDesc) stepDesc.innerHTML = data.desc;
-    if (stepMockup) stepMockup.innerHTML = data.mockup;
+    if (stepMockup) stepMockup.innerHTML = data.mockup();
   }
 
   stepTabs.forEach((tab) => {
@@ -336,7 +463,7 @@
   });
 
   // ---------------------------------------------------------------------------
-  // 6. Markdown-to-Safe-HTML Renderer & GitHub Releases Loader
+  // 6. Markdown-to-Safe-HTML Renderer & Cumulative GitHub Releases Fetcher
   // ---------------------------------------------------------------------------
   function renderReleaseMarkdown(md) {
     if (!md || !md.trim()) return "<p>No release notes provided.</p>";
@@ -395,10 +522,20 @@
     latestTag = latest.tag_name || "v1.0.5";
     latestApkUrl = latestApk?.browser_download_url || latest.html_url || RELEASES_PAGE;
 
-    const totalDownloads = releases.reduce((sum, rel) => {
+    // Sum every .apk asset's download_count across ALL releases
+    let totalDownloads = 0;
+    for (const rel of releases) {
       const assets = Array.isArray(rel.assets) ? rel.assets : [];
-      return sum + assets.reduce((s, a) => s + (Number(a.download_count) || 0), 0);
-    }, 0);
+      for (const asset of assets) {
+        if (asset.name && asset.name.toLowerCase().endsWith(".apk")) {
+          totalDownloads += Number(asset.download_count) || 0;
+        }
+      }
+    }
+
+    const latestDownloads = (Array.isArray(latest.assets) ? latest.assets : [])
+      .filter((a) => a.name && a.name.toLowerCase().endsWith(".apk"))
+      .reduce((sum, a) => sum + (Number(a.download_count) || 0), 0);
 
     const sizeMb = latestApk?.size ? `${(latestApk.size / (1024 * 1024)).toFixed(2)} MB` : "2.41 MB";
 
@@ -406,17 +543,21 @@
     const navBtn = document.getElementById("navDownloadBtn");
     const heroBtn = document.getElementById("heroDownloadBtn");
     const heroLabel = document.getElementById("heroDownloadLabel");
+    const statTotal = document.getElementById("statTotalDownloads");
     const statVersion = document.getElementById("statVersion");
     const statSize = document.getElementById("statSize");
-    const statDownloads = document.getElementById("statDownloads");
+    const statLatest = document.getElementById("statLatestDownloads");
+    const changelogTotal = document.getElementById("changelogTotalDownloads");
     const bannerTitle = document.getElementById("bannerReleaseTitle");
     const bannerSub = document.getElementById("bannerReleaseSub");
     const bannerBtn = document.getElementById("bannerDownloadBtn");
 
-    if (navPill) navPill.textContent = `${latestTag} Latest`;
+    if (navPill) navPill.textContent = latestTag;
+    if (statTotal) statTotal.textContent = totalDownloads.toLocaleString();
     if (statVersion) statVersion.textContent = latestTag;
     if (statSize) statSize.textContent = sizeMb;
-    if (statDownloads) statDownloads.textContent = totalDownloads > 0 ? totalDownloads.toLocaleString() : "Direct APK";
+    if (statLatest) statLatest.textContent = `${latestDownloads.toLocaleString()} DLs`;
+    if (changelogTotal) changelogTotal.textContent = `Total Downloads: ${totalDownloads.toLocaleString()}`;
     if (heroLabel) heroLabel.textContent = `Download APK (${latestTag})`;
 
     [navBtn, heroBtn, bannerBtn].forEach((el) => {
@@ -428,8 +569,10 @@
     if (bannerTitle) bannerTitle.textContent = latest.name || `ViLLaiN Irc ${latestTag}`;
     if (bannerSub) {
       const dateStr = formatDate(latest.published_at);
-      bannerSub.textContent = `${sizeMb} • Released ${dateStr || "Recently"} • Signed & apksigner Verified`;
+      bannerSub.textContent = `${sizeMb} • ${latestDownloads.toLocaleString()} downloads • Released ${dateStr || "Recently"} • Signed & Verified`;
     }
+
+    renderInstallStep(currentStep);
 
     // Render Expandable Accordion
     const accordion = document.getElementById("releasesAccordion");
@@ -440,6 +583,7 @@
       const apk = findApkAsset(rel);
       const dateStr = formatDate(rel.published_at);
       const sizeStr = apk?.size ? `${(apk.size / (1024 * 1024)).toFixed(2)} MB` : "";
+      const dlStr = typeof apk?.download_count === "number" ? `${apk.download_count.toLocaleString()} DLs` : "";
       const item = document.createElement("div");
       item.className = index === 0 ? "acc-item open" : "acc-item";
 
@@ -447,8 +591,8 @@
         <button type="button" class="acc-header" aria-expanded="${index === 0}">
           <div class="acc-left">
             <span class="acc-tag">${escapeHtml(rel.tag_name || "Release")}</span>
-            ${index === 0 ? '<span class="version-pill">Latest</span>' : ""}
-            <span class="acc-meta">${escapeHtml([dateStr, sizeStr].filter(Boolean).join(" • "))}</span>
+            ${index === 0 ? '<span class="version-badge">LATEST</span>' : ""}
+            <span class="acc-meta">${escapeHtml([dateStr, sizeStr, dlStr].filter(Boolean).join(" • "))}</span>
           </div>
           <span class="acc-chevron">▾</span>
         </button>
