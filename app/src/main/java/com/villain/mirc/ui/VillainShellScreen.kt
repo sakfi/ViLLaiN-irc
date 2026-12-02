@@ -190,6 +190,7 @@ fun VillainShellScreen(
     var selectedNickForAction by remember { mutableStateOf<String?>(null) }
     var selectedChannelForAction by remember { mutableStateOf<String?>(null) }
     var pendingInsertText by remember { mutableStateOf<String?>(null) }
+    var showExitConfirmDialog by remember { mutableStateOf(false) }
 
     BackHandler(enabled = showSettings) {
         showSettings = false
@@ -467,7 +468,7 @@ fun VillainShellScreen(
                 },
                 onExitApp = {
                     if (isCompact) scope.launch { drawerState.close() }
-                    onExitApp()
+                    showExitConfirmDialog = true
                 },
                 onSelectBuffer = { buf ->
                     showRadar = false
@@ -681,6 +682,62 @@ fun VillainShellScreen(
             onLater = { tag -> onDismissUpdatePopup(tag) },
         )
     }
+
+    if (showExitConfirmDialog) {
+        ExitConfirmationDialog(
+            onDismiss = { showExitConfirmDialog = false },
+            onConfirmExit = {
+                showExitConfirmDialog = false
+                onExitApp()
+            },
+        )
+    }
+}
+
+@Composable
+private fun ExitConfirmationDialog(
+    onDismiss: () -> Unit,
+    onConfirmExit: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.PowerSettingsNew,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+            )
+        },
+        title = {
+            Text(
+                text = "Exit ViLLaiN Irc?",
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Text(
+                text = "Are you sure you want to close the app? All active IRC connections and background sessions will be disconnected.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmExit,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) {
+                Text("Exit")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
 }
 
 @Composable

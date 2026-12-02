@@ -12,7 +12,7 @@ import org.junit.Test
 class DefaultServerPresetsTest {
 
     @Test
-    fun `bdchatPrimary uses plaintext port 6667, 6667-7000-9000 fallback ports, V-irc_User identity, and #bangladesh auto-join`() {
+    fun `bdchatPrimary uses plaintext port 6667, 6667-7000-9000 fallback ports, Vill_User identity, and #bangladesh auto-join`() {
         val server = DefaultServerPresets.bdchatPrimary()
 
         assertEquals("BDCHAT", server.name)
@@ -26,6 +26,9 @@ class DefaultServerPresetsTest {
         assertEquals(listOf(6667, 7000, 9000), server.resolvedFallbackPorts())
         assertEquals(listOf(6667, 7000, 9000), DefaultServerPresets.BDCHAT_FALLBACK_PORTS)
         assertEquals(listOf("#bangladesh"), DefaultServerPresets.BDCHAT_DEFAULT_AUTO_JOIN_CHANNELS)
+        assertEquals("Vill_User", server.nick)
+        assertEquals("Vill_user2", server.altNick)
+        assertEquals("Vill_User", server.ident)
         assertEquals(UserPreferencesSnapshot.DEFAULT_NICK, server.nick)
         assertEquals(UserPreferencesSnapshot.DEFAULT_ALT_NICK, server.altNick)
         assertEquals(UserPreferencesSnapshot.DEFAULT_IDENT, server.ident)
@@ -70,6 +73,38 @@ class DefaultServerPresetsTest {
         assertTrue(migrated.isDefault)
         assertEquals("#bangladesh, #friends", migrated.autoJoinChannels)
         assertEquals("6667,7000,9000", migrated.fallbackPorts)
+    }
+
+    @Test
+    fun `normalizeLegacyBdchatPreset migrates legacy hyphenated V-irc_User while preserving custom nicks`() {
+        val legacyHyphenNick = ServerEntity(
+            id = 10L,
+            name = "BDCHAT",
+            network = "BDCHAT",
+            host = "irc.bdchat.com",
+            port = 6667,
+            useTls = false,
+            isDefault = true,
+            nick = "V-irc_User",
+            altNick = "V-irc_User2",
+            ident = "ViLLaiN_Irc",
+            autoJoinChannels = "#bangladesh",
+            fallbackPorts = "6667,7000,9000",
+        )
+
+        val migrated = DefaultServerPresets.normalizeLegacyBdchatPreset(legacyHyphenNick, fillEmptyAutoJoin = false)
+        assertNotNull(migrated)
+        assertEquals("Vill_User", migrated!!.nick)
+        assertEquals("Vill_user2", migrated.altNick)
+        assertEquals("Vill_User", migrated.ident)
+
+        val customNickServer = legacyHyphenNick.copy(
+            nick = "SakFi",
+            altNick = "SakFi2",
+            ident = "sakfi",
+        )
+        assertNull(DefaultServerPresets.normalizeLegacyBdchatPreset(customNickServer, fillEmptyAutoJoin = false))
+        assertNull(DefaultServerPresets.migrateLegacyIdentity(customNickServer))
     }
 
     @Test

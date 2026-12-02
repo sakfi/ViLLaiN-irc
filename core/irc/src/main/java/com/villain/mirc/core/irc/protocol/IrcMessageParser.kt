@@ -149,7 +149,7 @@ object IrcCommandBuilder {
     fun authenticate(payload: String) = "AUTHENTICATE $payload"
     fun nick(nick: String) = "NICK ${sanitize(nick)}"
     fun user(ident: String, realName: String): String {
-        val safeIdent = sanitize(ident).trim().replace(Regex("\\s+"), "_").ifBlank { "ViLLaiN_Irc" }
+        val safeIdent = sanitize(ident).trim().replace(Regex("\\s+"), "_").ifBlank { "Vill_User" }
         val safeRealName = sanitize(realName).trim().ifBlank { "ViLLaiN Irc Android" }
         return "USER $safeIdent 0 * :$safeRealName"
     }

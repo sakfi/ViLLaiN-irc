@@ -54,9 +54,9 @@ class SettingsBehaviorTest {
     @Test
     fun defaultIdentity_usesUpdatedVillainIrcDefaults() {
         val defaults = UserPreferencesSnapshot()
-        assertEquals("V-irc_User", defaults.defaultNick)
-        assertEquals("V-irc_User2", defaults.defaultAltNick)
-        assertEquals("ViLLaiN_Irc", defaults.defaultIdent)
+        assertEquals("Vill_User", defaults.defaultNick)
+        assertEquals("Vill_user2", defaults.defaultAltNick)
+        assertEquals("Vill_User", defaults.defaultIdent)
         assertEquals("ViLLaiN Irc Android", defaults.defaultRealName)
     }
 

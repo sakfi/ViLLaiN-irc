@@ -342,9 +342,9 @@ class ServerAutomationTest {
             host = "irc.bdchat.com",
             port = 6667,
             useTls = false,
-            nick = "V-irc_User",
-            altNick = "V-irc_User2",
-            ident = "ViLLaiN_Irc",
+            nick = "Vill_User",
+            altNick = "Vill_user2",
+            ident = "Vill_User",
             realName = "ViLLaiN Irc Android",
             autoJoinChannels = listOf("#bangladesh"),
             autoIdentifyEnabled = false,
@@ -364,7 +364,7 @@ class ServerAutomationTest {
         )
 
         client.handleIncomingLineForTest(
-            ":irc.bdchat.com 001 V-irc_User :Welcome to BDCHAT IRC Network",
+            ":irc.bdchat.com 001 Vill_User :Welcome to BDCHAT IRC Network",
             sessionScope = this,
         )
 
@@ -392,9 +392,9 @@ class ServerAutomationTest {
             host = "irc.bdchat.com",
             port = 6667,
             useTls = false,
-            nick = "V-irc_User",
-            altNick = "V-irc_User2",
-            ident = "ViLLaiN_Irc",
+            nick = "Vill_User",
+            altNick = "Vill_user2",
+            ident = "Vill_User",
             realName = "ViLLaiN Irc Android",
             fallbackPorts = listOf(6667, 7000, 9000),
             autoReconnect = true,
@@ -447,6 +447,7 @@ class ServerAutomationTest {
         val sentLines = mutableListOf<String>()
         val rawOutLogs = mutableListOf<String>()
         val systemNotices = mutableListOf<String>()
+        val randomDigitSequence = ArrayDeque(listOf(12, 84))
 
         val collectorJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             eventBus.events.collect { ev ->
@@ -465,9 +466,9 @@ class ServerAutomationTest {
             host = "irc.bdchat.com",
             port = 6667,
             useTls = false,
-            nick = "V-irc_User",
-            altNick = "V-irc_User2",
-            ident = "ViLLaiN_Irc",
+            nick = "Vill_User",
+            altNick = "Vill_user2",
+            ident = "Vill_User",
             realName = "ViLLaiN Irc Android",
             fallbackPorts = listOf(6667, 7000, 9000),
             serverPassword = "TopSecretServerPass",
@@ -485,6 +486,7 @@ class ServerAutomationTest {
             credentialsProvider = creds,
             ioDispatcher = StandardTestDispatcher(testScheduler),
             customLineSender = { line -> sentLines.add(line) },
+            randomDigitsProvider = { randomDigitSequence.removeFirst() },
         )
 
         // 1. Immediate CAP LS 302, PASS, NICK, USER without waiting for CAP response
@@ -493,8 +495,8 @@ class ServerAutomationTest {
             listOf(
                 "CAP LS 302",
                 "PASS TopSecretServerPass",
-                "NICK V-irc_User",
-                "USER ViLLaiN_Irc 0 * :ViLLaiN Irc Android",
+                "NICK Vill_User",
+                "USER Vill_User 0 * :ViLLaiN Irc Android",
             ),
             sentLines,
         )
@@ -505,13 +507,13 @@ class ServerAutomationTest {
         client.handleIncomingLineForTest("PING :9A8B7C6D", sessionScope = this)
         assertEquals("PONG 9A8B7C6D", sentLines.last())
 
-        // 3. Pre-001 433 Nickname in use retries altNick then nick_ / digits
-        client.handleIncomingLineForTest(":happy.bdchat.com 433 * V-irc_User :Nickname is already in use.", sessionScope = this)
-        assertEquals("NICK V-irc_User2", sentLines.last())
-        client.handleIncomingLineForTest(":happy.bdchat.com 433 * V-irc_User2 :Nickname is already in use.", sessionScope = this)
-        assertEquals("NICK V-irc_User_", sentLines.last())
-        client.handleIncomingLineForTest(":happy.bdchat.com 433 * V-irc_User_ :Nickname is already in use.", sessionScope = this)
-        assertEquals("NICK V-irc_User_3", sentLines.last())
+        // 3. Pre-001 433 Nickname in use: Vill_User -> Vill_user2 -> Vill_User<random digits>
+        client.handleIncomingLineForTest(":happy.bdchat.com 433 * Vill_User :Nickname is already in use.", sessionScope = this)
+        assertEquals("NICK Vill_user2", sentLines.last())
+        client.handleIncomingLineForTest(":happy.bdchat.com 433 * Vill_user2 :Nickname is already in use.", sessionScope = this)
+        assertEquals("NICK Vill_User12", sentLines.last())
+        client.handleIncomingLineForTest(":happy.bdchat.com 433 * Vill_User12 :Nickname is already in use.", sessionScope = this)
+        assertEquals("NICK Vill_User84", sentLines.last())
 
         // 4. Legacy IRCd ignoring CAP LS triggers CAP END after 2-second timeout
         advanceTimeBy(IrcConnectionClient.CAP_TIMEOUT_MS + 50L)
@@ -520,14 +522,14 @@ class ServerAutomationTest {
 
         // 5. ERROR :Closing Link is printed to the status window
         client.handleIncomingLineForTest(
-            "ERROR :Closing Link: V-irc_User_3[1.2.3.4] (Ping timeout)",
+            "ERROR :Closing Link: Vill_User84[1.2.3.4] (Ping timeout)",
             sessionScope = this,
         )
-        assertTrue(systemNotices.any { it.contains("Closing Link: V-irc_User_3[1.2.3.4] (Ping timeout)") })
+        assertTrue(systemNotices.any { it.contains("Closing Link: Vill_User84[1.2.3.4] (Ping timeout)") })
 
         // 6. 001 RPL_WELCOME marks REGISTERED, resets fallback port pointer, and dispatches JOIN #bangladesh
         client.handleIncomingLineForTest(
-            ":happy.bdchat.com 001 V-irc_User_3 :Welcome to the BDCHAT IRC Network",
+            ":happy.bdchat.com 001 Vill_User84 :Welcome to the BDCHAT IRC Network",
             sessionScope = this,
         )
         assertEquals(0, client.currentPortIndexForTest)

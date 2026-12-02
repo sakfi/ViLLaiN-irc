@@ -131,13 +131,14 @@ data class UserPreferencesSnapshot(
     val notifyNicks: List<String> = emptyList(),
     val defaultLiberaCleaned: Boolean = false,
     val defaultIdentityMigratedV2: Boolean = false,
+    val defaultIdentityMigratedV3: Boolean = false,
     val defaultBdchatAutoJoinSeeded: Boolean = false,
     val dismissedUpdateTag: String = "",
 ) {
     companion object {
-        const val DEFAULT_NICK = "V-irc_User"
-        const val DEFAULT_ALT_NICK = "V-irc_User2"
-        const val DEFAULT_IDENT = "ViLLaiN_Irc"
+        const val DEFAULT_NICK = "Vill_User"
+        const val DEFAULT_ALT_NICK = "Vill_user2"
+        const val DEFAULT_IDENT = "Vill_User"
         const val DEFAULT_REAL_NAME = "ViLLaiN Irc Android"
         const val DEFAULT_WALLPAPER_OPACITY = 0.20f
         const val DEFAULT_PART_MESSAGE = "Leaving — ViLLaiN mIRC Android"
@@ -260,6 +261,7 @@ class AppPreferences @Inject constructor(
         val NOTIFY_NICKS = stringPreferencesKey("notify_nicks")
         val DEFAULT_LIBERA_CLEANED = booleanPreferencesKey("default_libera_cleaned")
         val DEFAULT_IDENTITY_MIGRATED_V2 = booleanPreferencesKey("default_identity_migrated_v2")
+        val DEFAULT_IDENTITY_MIGRATED_V3 = booleanPreferencesKey("default_identity_migrated_v3")
         val DEFAULT_BDCHAT_AUTO_JOIN_SEEDED = booleanPreferencesKey("default_bdchat_auto_join_seeded")
         val DISMISSED_UPDATE_TAG = stringPreferencesKey("dismissed_update_tag")
     }
@@ -365,6 +367,7 @@ class AppPreferences @Inject constructor(
             notifyNicks = decodeList(prefs[Keys.NOTIFY_NICKS]),
             defaultLiberaCleaned = prefs[Keys.DEFAULT_LIBERA_CLEANED] ?: false,
             defaultIdentityMigratedV2 = prefs[Keys.DEFAULT_IDENTITY_MIGRATED_V2] ?: false,
+            defaultIdentityMigratedV3 = prefs[Keys.DEFAULT_IDENTITY_MIGRATED_V3] ?: false,
             defaultBdchatAutoJoinSeeded = prefs[Keys.DEFAULT_BDCHAT_AUTO_JOIN_SEEDED] ?: false,
             dismissedUpdateTag = prefs[Keys.DISMISSED_UPDATE_TAG].orEmpty(),
         )
@@ -726,24 +729,38 @@ class AppPreferences @Inject constructor(
     }
 
     /**
-     * Migrates unmodified legacy default identity values (`ViLLaiN` / `FeaR` / `ViLLaiN mIRC Android`)
-     * to the updated ViLLaiN Irc Android defaults while preserving custom user-edited values.
+     * Migrates unmodified legacy default identity values (`ViLLaiN` / `FeaR` / `V-irc_User` /
+     * `V-irc_User2` / `ViLLaiN_Irc` / `ViLLaiN mIRC Android`) to the updated `Vill_User` /
+     * `Vill_user2` defaults while preserving custom user-edited values.
      */
     suspend fun migrateLegacyDefaultIdentityIfNeeded(): Boolean {
         var ranMigration = false
         context.villainDataStore.edit { prefs ->
-            if (prefs[Keys.DEFAULT_IDENTITY_MIGRATED_V2] == true) return@edit
+            if (prefs[Keys.DEFAULT_IDENTITY_MIGRATED_V3] == true) return@edit
             ranMigration = true
             val curNick = prefs[Keys.DEFAULT_NICK]
-            if (curNick.isNullOrBlank() || curNick == "ViLLaiN") {
+            if (
+                curNick.isNullOrBlank() ||
+                curNick == "ViLLaiN" ||
+                curNick.equals("V-irc_User", ignoreCase = true)
+            ) {
                 prefs[Keys.DEFAULT_NICK] = UserPreferencesSnapshot.DEFAULT_NICK
             }
             val curAlt = prefs[Keys.DEFAULT_ALT_NICK]
-            if (curAlt.isNullOrBlank() || curAlt == "FeaR") {
+            if (
+                curAlt.isNullOrBlank() ||
+                curAlt == "FeaR" ||
+                curAlt.equals("V-irc_User2", ignoreCase = true)
+            ) {
                 prefs[Keys.DEFAULT_ALT_NICK] = UserPreferencesSnapshot.DEFAULT_ALT_NICK
             }
             val curIdent = prefs[Keys.DEFAULT_IDENT]
-            if (curIdent.isNullOrBlank() || curIdent == "ViLLaiN") {
+            if (
+                curIdent.isNullOrBlank() ||
+                curIdent == "ViLLaiN" ||
+                curIdent.equals("ViLLaiN_Irc", ignoreCase = true) ||
+                curIdent.equals("V-irc_User", ignoreCase = true)
+            ) {
                 prefs[Keys.DEFAULT_IDENT] = UserPreferencesSnapshot.DEFAULT_IDENT
             }
             val curReal = prefs[Keys.DEFAULT_REAL_NAME]
@@ -751,6 +768,7 @@ class AppPreferences @Inject constructor(
                 prefs[Keys.DEFAULT_REAL_NAME] = UserPreferencesSnapshot.DEFAULT_REAL_NAME
             }
             prefs[Keys.DEFAULT_IDENTITY_MIGRATED_V2] = true
+            prefs[Keys.DEFAULT_IDENTITY_MIGRATED_V3] = true
         }
         return ranMigration
     }
@@ -768,6 +786,7 @@ class AppPreferences @Inject constructor(
             if (cleaned) it[Keys.DEFAULT_LIBERA_CLEANED] = true
             if (autoJoinSeeded) it[Keys.DEFAULT_BDCHAT_AUTO_JOIN_SEEDED] = true
             it[Keys.DEFAULT_IDENTITY_MIGRATED_V2] = true
+            it[Keys.DEFAULT_IDENTITY_MIGRATED_V3] = true
         }
     }
 

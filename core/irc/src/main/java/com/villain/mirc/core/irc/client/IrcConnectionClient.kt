@@ -33,6 +33,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 
 data class IrcServerConfig(
     val serverId: Long,
@@ -103,6 +104,7 @@ class IrcConnectionClient(
     internal val customLineSender: (suspend (String) -> Unit)? = null,
     internal val customSessionRunner: (suspend (port: Int, sessionScope: CoroutineScope) -> SessionAttemptOutcome)? = null,
     internal val delayFn: suspend (Long) -> Unit = { delay(it) },
+    internal val randomDigitsProvider: () -> Int = { Random.nextInt(10, 100) },
 ) {
     data class SessionAttemptOutcome(
         val registered: Boolean,
@@ -741,10 +743,12 @@ class IrcConnectionClient(
                         !config.altNick.equals(currentNick, ignoreCase = true)
                     ) {
                         config.altNick
-                    } else if (nickAttempt <= 2 && !currentNick.endsWith("_")) {
-                        "${config.nick}_"
                     } else {
-                        "${config.nick}_$nickAttempt"
+                        var candidate = "${config.nick}${randomDigitsProvider()}"
+                        if (candidate.equals(currentNick, ignoreCase = true)) {
+                            candidate = "${config.nick}${randomDigitsProvider()}"
+                        }
+                        candidate
                     }
                     stateTracker.updateStatus(
                         serverId = config.serverId,

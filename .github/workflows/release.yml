@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.0.4)'
+        description: 'Release tag name (e.g. v1.0.5)'
         required: true
-        default: 'v1.0.4'
+        default: 'v1.0.5'
         type: string
 
 permissions:
@@ -143,7 +143,7 @@ jobs:
           ls -lh "$APK_OUT"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: ViLLaiN Irc ${{ steps.meta.outputs.tag }}

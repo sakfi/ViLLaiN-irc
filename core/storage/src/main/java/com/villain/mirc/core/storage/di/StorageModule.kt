@@ -60,6 +60,9 @@ object StorageModule {
                     port = CASE WHEN port IN (9000, 6697) OR useTls = 1 THEN ${DefaultServerPresets.BDCHAT_PRIMARY_PORT} ELSE port END,
                     useTls = 0,
                     isDefault = 1,
+                    nick = CASE WHEN TRIM(nick) = '' OR LOWER(nick) = 'v-irc_user' OR nick = 'ViLLaiN' THEN '${UserPreferencesSnapshot.DEFAULT_NICK}' ELSE nick END,
+                    altNick = CASE WHEN TRIM(altNick) = '' OR LOWER(altNick) = 'v-irc_user2' OR altNick = 'FeaR' THEN '${UserPreferencesSnapshot.DEFAULT_ALT_NICK}' ELSE altNick END,
+                    ident = CASE WHEN TRIM(ident) = '' OR LOWER(ident) IN ('villain_irc', 'v-irc_user') OR ident = 'ViLLaiN' THEN '${UserPreferencesSnapshot.DEFAULT_IDENT}' ELSE ident END,
                     autoJoinChannels = CASE WHEN TRIM(autoJoinChannels) = '' THEN '${DefaultServerPresets.BDCHAT_DEFAULT_AUTO_JOIN}' ELSE autoJoinChannels END,
                     fallbackPorts = CASE WHEN TRIM(fallbackPorts) = '' THEN '${DefaultServerPresets.BDCHAT_FALLBACK_PORTS_CSV}' ELSE fallbackPorts END
                 WHERE LOWER(host) = '${DefaultServerPresets.BDCHAT_HOST}'

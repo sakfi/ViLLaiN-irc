@@ -369,15 +369,7 @@ class MainViewModel @Inject constructor(
         val migrated = appPreferences.migrateLegacyDefaultIdentityIfNeeded()
         if (!migrated) return
         val updatedServers = serverDao.getAll().mapNotNull { srv ->
-            val newNick = if (srv.nick.isBlank() || srv.nick == "ViLLaiN") UserPreferencesSnapshot.DEFAULT_NICK else srv.nick
-            val newAlt = if (srv.altNick.isBlank() || srv.altNick == "FeaR") UserPreferencesSnapshot.DEFAULT_ALT_NICK else srv.altNick
-            val newIdent = if (srv.ident.isBlank() || srv.ident == "ViLLaiN") UserPreferencesSnapshot.DEFAULT_IDENT else srv.ident
-            val newReal = if (srv.realName.isBlank() || srv.realName == "ViLLaiN mIRC Android") UserPreferencesSnapshot.DEFAULT_REAL_NAME else srv.realName
-            if (newNick != srv.nick || newAlt != srv.altNick || newIdent != srv.ident || newReal != srv.realName) {
-                srv.copy(nick = newNick, altNick = newAlt, ident = newIdent, realName = newReal)
-            } else {
-                null
-            }
+            DefaultServerPresets.migrateLegacyIdentity(srv)
         }
         if (updatedServers.isNotEmpty()) {
             serverDao.insertAll(updatedServers)

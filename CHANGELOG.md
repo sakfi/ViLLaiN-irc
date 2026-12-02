@@ -2,6 +2,18 @@
 
 All notable changes to **ViLLaiN Irc Android** are documented in this file.
 
+## [v1.0.5] - 2026-12-02
+
+### Added
+- **Exit Confirmation Dialog:** Added a confirmation dialog (`Exit ViLLaiN Irc?`) when tapping **Exit** in the navigation drawer to prevent accidental disconnection of active IRC sessions.
+
+### Changed
+- **Default Identity & Automatic Migration (`Vill_User` / `Vill_user2`):** Replaced legacy hyphenated default nick/ident (`V-irc_User` / `V-irc_User2` / `ViLLaiN_Irc`) with `Vill_User`, `Vill_user2`, and ident `Vill_User`, automatically migrating unmodified defaults while preserving custom user identities.
+- **Randomized `433` Nick Collision Fallback:** Appends random two-digit suffixes (`10–99`) when both primary and alternate nicks are already in use on a network.
+- **CI Release Action Upgrade:** Migrated GitHub Release publishing from `softprops/action-gh-release@v2` to `@v3` (Node 24 runtime).
+
+---
+
 ## [v1.0.4] - 2026-12-02
 
 ### Added

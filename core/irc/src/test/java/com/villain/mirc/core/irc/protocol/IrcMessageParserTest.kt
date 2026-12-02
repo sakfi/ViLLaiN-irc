@@ -75,7 +75,7 @@ class IrcMessageParserTest {
     @Test
     fun commandBuilderSanitizesSpacesInUserIdent() {
         assertEquals("USER ViLLaiN_Irc 0 * :ViLLaiN Irc Android", IrcCommandBuilder.user("ViLLaiN Irc", "ViLLaiN Irc Android"))
-        assertEquals("USER ViLLaiN_Irc 0 * :ViLLaiN Irc Android", IrcCommandBuilder.user("ViLLaiN_Irc", "ViLLaiN Irc Android"))
-        assertEquals("USER ViLLaiN_Irc 0 * :ViLLaiN Irc Android", IrcCommandBuilder.user("   ", ""))
+        assertEquals("USER Vill_User 0 * :ViLLaiN Irc Android", IrcCommandBuilder.user("Vill_User", "ViLLaiN Irc Android"))
+        assertEquals("USER Vill_User 0 * :ViLLaiN Irc Android", IrcCommandBuilder.user("   ", ""))
     }
 }

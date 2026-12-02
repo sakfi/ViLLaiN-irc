@@ -78,41 +78,110 @@ object DefaultServerPresets {
     )
 
     /**
+     * Migrates legacy default identity fields (`ViLLaiN` / `FeaR` / `V-irc_User` / `V-irc_User2` /
+     * `ViLLaiN_Irc` / `ViLLaiN mIRC Android`) to `Vill_User` / `Vill_user2` / `Vill_User`, while
+     * preserving any custom nickname, altNick, ident, or realName set by the user.
+     */
+    fun migrateLegacyIdentity(server: ServerEntity): ServerEntity? {
+        val newNick = if (
+            server.nick.isBlank() ||
+            server.nick == "ViLLaiN" ||
+            server.nick.equals("V-irc_User", ignoreCase = true)
+        ) {
+            UserPreferencesSnapshot.DEFAULT_NICK
+        } else {
+            server.nick
+        }
+        val newAlt = if (
+            server.altNick.isBlank() ||
+            server.altNick == "FeaR" ||
+            server.altNick.equals("V-irc_User2", ignoreCase = true)
+        ) {
+            UserPreferencesSnapshot.DEFAULT_ALT_NICK
+        } else {
+            server.altNick
+        }
+        val newIdent = if (
+            server.ident.isBlank() ||
+            server.ident == "ViLLaiN" ||
+            server.ident.equals("ViLLaiN_Irc", ignoreCase = true) ||
+            server.ident.equals("V-irc_User", ignoreCase = true)
+        ) {
+            UserPreferencesSnapshot.DEFAULT_IDENT
+        } else {
+            server.ident
+        }
+        val newReal = if (
+            server.realName.isBlank() ||
+            server.realName == "ViLLaiN mIRC Android"
+        ) {
+            UserPreferencesSnapshot.DEFAULT_REAL_NAME
+        } else {
+            server.realName
+        }
+        return if (
+            newNick != server.nick ||
+            newAlt != server.altNick ||
+            newIdent != server.ident ||
+            newReal != server.realName
+        ) {
+            server.copy(
+                nick = newNick,
+                altNick = newAlt,
+                ident = newIdent,
+                realName = newReal,
+            )
+        } else {
+            null
+        }
+    }
+
+    /**
      * Upgrades legacy pre-seeded BDCHAT rows (`BdC Primary`, port `9000`, closed TLS port `6697`,
-     * `useTls = true`, missing `6667,7000,9000` fallback ports, or—when [fillEmptyAutoJoin] is
-     * `true`—an empty auto-join list) to the working default `BDCHAT` (`irc.bdchat.com:6667`,
-     * plaintext, fallback ports `6667 -> 7000 -> 9000`, auto-joining `#bangladesh`).
+     * `useTls = true`, hyphenated legacy nick `V-irc_User`, missing `6667,7000,9000` fallback
+     * ports, or—when [fillEmptyAutoJoin] is `true`—an empty auto-join list) to the working default
+     * `BDCHAT` (`irc.bdchat.com:6667`, plaintext, fallback ports `6667 -> 7000 -> 9000`,
+     * auto-joining `#bangladesh`, identity `Vill_User` / `Vill_user2`).
      *
      * Preserves user-selected alternate plaintext port `7000`, any existing custom auto-join
-     * channels, and unrelated servers.
+     * channels, any custom user nicknames, and unrelated servers.
      */
     fun normalizeLegacyBdchatPreset(
         server: ServerEntity,
         fillEmptyAutoJoin: Boolean = true,
     ): ServerEntity? {
         if (!server.host.equals(BDCHAT_HOST, ignoreCase = true)) return null
-        val hasLegacyName = server.name.equals(LEGACY_BDCHAT_NAME, ignoreCase = true)
-        val hasLegacyOrBrokenPort = server.port == LEGACY_BDCHAT_PORT || server.port == CLOSED_TLS_PORT
-        val hasBrokenTls = server.useTls
-        val needsFallbackPorts = server.fallbackPorts.isBlank()
-        val needsDefaultAutoJoin = fillEmptyAutoJoin && server.autoJoinChannels.isBlank()
-        if (!hasLegacyName && !hasLegacyOrBrokenPort && !hasBrokenTls && !needsFallbackPorts && !needsDefaultAutoJoin) {
+        val identityMigrated = migrateLegacyIdentity(server)
+        val working = identityMigrated ?: server
+        val hasLegacyName = working.name.equals(LEGACY_BDCHAT_NAME, ignoreCase = true)
+        val hasLegacyOrBrokenPort = working.port == LEGACY_BDCHAT_PORT || working.port == CLOSED_TLS_PORT
+        val hasBrokenTls = working.useTls
+        val needsFallbackPorts = working.fallbackPorts.isBlank()
+        val needsDefaultAutoJoin = fillEmptyAutoJoin && working.autoJoinChannels.isBlank()
+        if (
+            identityMigrated == null &&
+            !hasLegacyName &&
+            !hasLegacyOrBrokenPort &&
+            !hasBrokenTls &&
+            !needsFallbackPorts &&
+            !needsDefaultAutoJoin
+        ) {
             return null
         }
-        return server.copy(
-            name = if (hasLegacyName || server.name.isBlank()) BDCHAT_NAME else server.name,
+        return working.copy(
+            name = if (hasLegacyName || working.name.isBlank()) BDCHAT_NAME else working.name,
             network = BDCHAT_NETWORK,
-            port = if (hasLegacyOrBrokenPort || hasBrokenTls) BDCHAT_PRIMARY_PORT else server.port,
+            port = if (hasLegacyOrBrokenPort || hasBrokenTls) BDCHAT_PRIMARY_PORT else working.port,
             useTls = BDCHAT_USE_TLS,
             isDefault = true,
-            autoJoinChannels = server.autoJoinChannels.ifBlank {
+            autoJoinChannels = working.autoJoinChannels.ifBlank {
                 if (fillEmptyAutoJoin || hasLegacyName || hasLegacyOrBrokenPort || hasBrokenTls) {
                     BDCHAT_DEFAULT_AUTO_JOIN
                 } else {
-                    server.autoJoinChannels
+                    working.autoJoinChannels
                 }
             },
-            fallbackPorts = server.fallbackPorts.ifBlank { BDCHAT_FALLBACK_PORTS_CSV },
+            fallbackPorts = working.fallbackPorts.ifBlank { BDCHAT_FALLBACK_PORTS_CSV },
         )
     }
 }
