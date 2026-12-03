@@ -3,7 +3,10 @@ package com.villain.mirc.core.irc.client
 import com.villain.mirc.core.irc.IrcEventBus
 import com.villain.mirc.core.irc.protocol.IrcCommandBuilder
 import com.villain.mirc.core.irc.state.IrcStateTracker
+import io.ktor.network.selector.SelectorManager
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -15,36 +18,66 @@ import javax.inject.Singleton
 class IrcConnectionManager @Inject constructor(
     private val eventBus: IrcEventBus,
     private val stateTracker: IrcStateTracker,
+    private val selectorManager: SelectorManager?,
 ) {
-    private val clients = ConcurrentHashMap<Long, IrcConnectionClient>()
+    /**
+     * Convenience constructor for JVM unit/instrumented tests that construct [IrcConnectionManager]
+     * without Hilt injection.
+     */
+    constructor(
+        eventBus: IrcEventBus,
+        stateTracker: IrcStateTracker,
+    ) : this(eventBus, stateTracker, null)
 
-    fun connect(
+    private val clients = ConcurrentHashMap<Long, IrcConnectionClient>()
+    private val lifecycleMutex = Mutex()
+
+    internal var clientFactory: (IrcServerConfig, IrcCredentialsProvider) -> IrcConnectionClient =
+        { config, credentialsProvider ->
+            IrcConnectionClient(
+                config = config,
+                eventBus = eventBus,
+                stateTracker = stateTracker,
+                credentialsProvider = credentialsProvider,
+                sharedSelectorManager = selectorManager,
+            )
+        }
+
+    suspend fun connect(
         scope: CoroutineScope,
         config: IrcServerConfig,
         credentialsProvider: IrcCredentialsProvider,
     ) {
-        val existing = clients[config.serverId]
-        if (existing != null && existing.isRunning()) {
-            return
+        lifecycleMutex.withLock {
+            pruneFinishedClients()
+            val existing = clients[config.serverId]
+            if (existing != null && existing.isRunning()) {
+                return
+            }
+            val client = clientFactory(config, credentialsProvider)
+            clients[config.serverId] = client
+            client.connect(scope) {
+                // Automatically prune finished client when loop terminates (e.g., autoReconnect == false)
+                clients.remove(config.serverId, client)
+            }
         }
-        val client = IrcConnectionClient(
-            config = config,
-            eventBus = eventBus,
-            stateTracker = stateTracker,
-            credentialsProvider = credentialsProvider,
-        )
-        clients[config.serverId] = client
-        client.connect(scope)
     }
 
     suspend fun disconnect(serverId: Long, reason: String = "ViLLaiN mIRC Android") {
-        clients.remove(serverId)?.disconnect(reason)
+        val removed = lifecycleMutex.withLock {
+            clients.remove(serverId)
+        }
+        removed?.disconnect(reason)
     }
 
     suspend fun disconnectAll(reason: String = "ViLLaiN mIRC Android") {
-        val ids = clients.keys.toList()
-        for (id in ids) {
-            disconnect(id, reason)
+        val snapshot = lifecycleMutex.withLock {
+            val all = clients.values.toList()
+            clients.clear()
+            all
+        }
+        for (client in snapshot) {
+            client.disconnect(reason)
         }
     }
 
@@ -61,8 +94,21 @@ class IrcConnectionManager @Inject constructor(
     }
 
     fun onNetworkChanged() {
+        pruneFinishedClients()
         clients.values.forEach { it.forceReconnectNow() }
     }
 
-    fun hasActiveClients(): Boolean = clients.isNotEmpty()
+    fun hasActiveClients(): Boolean {
+        pruneFinishedClients()
+        return clients.isNotEmpty()
+    }
+
+    internal fun activeClientCountForTest(): Int {
+        pruneFinishedClients()
+        return clients.size
+    }
+
+    private fun pruneFinishedClients() {
+        clients.entries.removeIf { !it.value.isRunning() }
+    }
 }

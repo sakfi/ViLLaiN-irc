@@ -65,10 +65,36 @@ body {
   position: sticky;
   top: 0;
   z-index: 50;
-  background: rgba(9, 9, 11, 0.92);
+  background: rgba(9, 9, 11, 0.88);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.navbar.scrolled {
+  background: rgba(9, 9, 11, 0.97);
+  border-bottom-color: var(--border-strong);
+}
+
+.scroll-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: transparent;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.scroll-progress-bar {
+  width: 100%;
+  height: 100%;
+  background: var(--crimson);
+  transform: scaleX(0);
+  transform-origin: left center;
+  will-change: transform;
 }
 
 .nav-inner {
@@ -120,11 +146,18 @@ body {
   text-decoration: none;
   font-size: 0.88rem;
   font-weight: 600;
-  transition: color 0.14s ease;
+  padding: 4px 0;
+  border-bottom: 2px solid transparent;
+  transition: color 0.14s ease, border-color 0.14s ease;
 }
 
-.nav-links a:hover {
+.nav-links a:hover,
+.nav-links a.active {
   color: var(--crimson-hover);
+}
+
+.nav-links a.active {
+  border-bottom-color: var(--crimson);
 }
 
 .nav-actions {
@@ -265,7 +298,79 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
+}
+
+/* One-Click Server Copy Bar */
+.server-copy-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.server-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.server-copy-btn:hover {
+  border-color: var(--crimson-hover);
+  background: var(--crimson-dim);
+}
+
+.server-copy-btn.copied {
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.server-copy-bracket {
+  color: var(--crimson-hover);
+  font-weight: 700;
+}
+
+.server-copy-btn code {
+  font-family: var(--mono);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.server-copy-action {
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 0.69rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--text-soft);
+}
+
+.server-copy-btn.copied .server-copy-action {
+  color: var(--emerald);
+  border-color: rgba(34, 197, 94, 0.45);
+}
+
+.server-copy-hint {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.mirc-window-parallax {
+  will-change: transform;
 }
 
 .release-stats {
@@ -523,8 +628,22 @@ body {
   outline: none;
 }
 
-.terminal-input-row input:focus {
+.terminal-input-row input:focus-visible {
   border-color: var(--crimson-hover);
+  outline: 1px solid var(--crimson-hover);
+}
+
+.btn:focus-visible,
+.ctrl-btn:focus-visible,
+.cmd-chip:focus-visible,
+.switch-tab:focus-visible,
+.step-tab:focus-visible,
+.device-tab:focus-visible,
+.surface-btn:focus-visible,
+.server-copy-btn:focus-visible,
+.acc-header:focus-visible {
+  outline: 2px solid var(--crimson-hover);
+  outline-offset: 2px;
 }
 
 /* Section Headers */
@@ -573,6 +692,20 @@ section {
   line-height: 1.55;
 }
 
+/* Scroll Reveal Animations */
+.reveal {
+  opacity: 0;
+  transform: translate3d(0, 14px, 0);
+  transition: opacity 0.44s cubic-bezier(0.22, 1, 0.36, 1), transform 0.44s cubic-bezier(0.22, 1, 0.36, 1);
+  transition-delay: var(--reveal-delay, 0ms);
+  will-change: opacity, transform;
+}
+
+.reveal.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
 /* Tactical Bento Grid */
 .bento-grid {
   display: grid;
@@ -581,14 +714,43 @@ section {
 }
 
 .bento-card {
+  position: relative;
+  overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 20px;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.15s ease, background 0.15s ease, opacity 0.44s cubic-bezier(0.22, 1, 0.36, 1), transform 0.44s cubic-bezier(0.22, 1, 0.36, 1);
   display: flex;
   flex-direction: column;
   gap: 11px;
+  --mouse-x: 50%;
+  --mouse-y: 50%;
+}
+
+.bento-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  background: radial-gradient(
+    280px circle at var(--mouse-x) var(--mouse-y),
+    rgba(225, 29, 72, 0.11),
+    transparent 70%
+  );
+}
+
+@media (hover: hover) {
+  .bento-card:hover::before {
+    opacity: 1;
+  }
+}
+
+.bento-card > * {
+  position: relative;
+  z-index: 1;
 }
 
 .bento-card:hover {
@@ -596,6 +758,7 @@ section {
   background: #131317;
 }
 
+.span-12 { grid-column: span 12; }
 .span-7 { grid-column: span 7; }
 .span-5 { grid-column: span 5; }
 .span-4 { grid-column: span 4; }
@@ -727,19 +890,213 @@ section {
   border-radius: var(--radius);
 }
 
-.threat-bar-wrap {
+/* Interactive @UDS_Radar Defense Demo */
+.uds-demo-box {
   background: var(--bg);
   border: 1px solid var(--border);
-  height: 8px;
+  border-radius: var(--radius);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+}
+
+.uds-demo-box.alert {
+  border-color: var(--crimson-border);
+  background: rgba(225, 29, 72, 0.08);
+}
+
+.uds-demo-box.neutralized {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.08);
+}
+
+.uds-meter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-soft);
+}
+
+.uds-meter-head strong {
+  color: var(--text);
+}
+
+.uds-demo-box.alert .uds-meter-head strong {
+  color: var(--crimson-hover);
+}
+
+.uds-demo-box.neutralized .uds-meter-head strong {
+  color: var(--emerald);
+}
+
+.threat-bar-wrap {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  height: 7px;
   border-radius: var(--radius);
   overflow: hidden;
-  margin-top: auto;
 }
 
 .threat-bar-fill {
   height: 100%;
-  width: 78%;
+  width: 12%;
   background: linear-gradient(90deg, var(--emerald), var(--amber), var(--crimson));
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.uds-log-line {
+  color: var(--muted);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.uds-demo-box.alert .uds-log-line {
+  color: var(--crimson-hover);
+}
+
+.uds-demo-box.neutralized .uds-log-line {
+  color: var(--emerald);
+}
+
+.ctrl-btn-crimson {
+  border-color: var(--crimson-border);
+  background: var(--crimson-dim);
+  color: var(--text);
+}
+
+.ctrl-btn-crimson:hover {
+  background: var(--crimson);
+  border-color: var(--crimson-hover);
+}
+
+/* Interactive mIRC Formatting & Surface Playground */
+.fmt-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.surface-toggle-group {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.surface-btn {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 6px 12px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.surface-btn:hover {
+  color: var(--text);
+}
+
+.surface-btn.active {
+  background: var(--crimson);
+  color: var(--text);
+}
+
+.fmt-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cmd-chip.active {
+  border-color: var(--crimson-hover);
+  background: var(--crimson-dim);
+  color: var(--text);
+}
+
+.fmt-preview-stage {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.fmt-preview-stage.surface-oled {
+  background: #09090b;
+}
+
+.fmt-preview-stage.surface-slate {
+  background: #1d2028;
+  border-color: #353b4a;
+}
+
+.fmt-raw-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.28);
+  font-family: var(--mono);
+  font-size: 0.73rem;
+}
+
+.fmt-badge {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--crimson-hover);
+  background: var(--crimson-dim);
+  border: 1px solid var(--crimson-border);
+  padding: 1px 6px;
+  border-radius: 2px;
+}
+
+.fmt-raw-row code {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.fmt-rendered-row {
+  padding: 14px 14px;
+  font-family: var(--mono);
+  font-size: 0.84rem;
+  line-height: 1.6;
+  color: var(--text);
+}
+
+.mirc-bold { font-weight: 700; }
+.mirc-underline { text-decoration: underline; text-underline-offset: 3px; }
+.mirc-crimson { color: #f43f5e; }
+.mirc-emerald { color: #22c55e; }
+.mirc-amber { color: #f59e0b; }
+.mirc-white { color: #fafafa; }
+.mirc-muted { color: #a1a1aa; }
+.mirc-reverse-amber {
+  background: #f59e0b;
+  color: #09090b;
+  padding: 1px 5px;
+  border-radius: 2px;
+  font-weight: 700;
+}
+.mirc-reverse-crimson {
+  background: #e11d48;
+  color: #fafafa;
+  padding: 1px 5px;
+  border-radius: 2px;
+  font-weight: 700;
 }
 
 /* Releases & Changelog Accordion */
@@ -883,6 +1240,37 @@ section {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+/* Device-Aware Install Tabs */
+.device-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.device-tab {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 11px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.device-tab:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.device-tab.active {
+  color: var(--text);
+  background: var(--crimson-dim);
+  border-color: var(--crimson);
 }
 
 /* Interactive 3-Step Install Guide */
@@ -1046,6 +1434,12 @@ footer {
   gap: 14px;
 }
 
+.footer-links {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
 footer a {
   color: var(--text);
   text-decoration: none;
@@ -1056,12 +1450,55 @@ footer a:hover {
   color: var(--crimson-hover);
 }
 
+/* Mobile Sticky Download Bar (< 768px) */
+.mobile-sticky-bar {
+  display: none;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  background: rgba(17, 17, 20, 0.96);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-top: 1px solid var(--crimson-border);
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  transform: translate3d(0, 110%, 0);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.mobile-sticky-bar.visible {
+  transform: translate3d(0, 0, 0);
+}
+
+.mobile-sticky-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.mobile-sticky-meta strong {
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.mobile-sticky-meta span {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
 /* Responsive */
 @media (max-width: 960px) {
   .hero-grid {
     grid-template-columns: 1fr;
   }
-  .span-7, .span-5, .span-4 {
+  .span-12, .span-7, .span-5, .span-4 {
     grid-column: span 12;
   }
   .step-panel {
@@ -1069,7 +1506,13 @@ footer a:hover {
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 767px) {
+  .mobile-sticky-bar {
+    display: flex;
+  }
+  body {
+    padding-bottom: 68px;
+  }
   .nav-links {
     display: none;
     position: absolute;
@@ -1093,5 +1536,30 @@ footer a:hover {
   }
   .release-stats {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Respect Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .reveal,
+  .reveal.is-visible {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+  .live-dot {
+    animation: none !important;
+  }
+  .mirc-window-parallax {
+    transform: none !important;
+  }
+  .threat-bar-fill,
+  .mobile-sticky-bar,
+  .bento-card,
+  .bento-card::before {
+    transition: none !important;
   }
 }

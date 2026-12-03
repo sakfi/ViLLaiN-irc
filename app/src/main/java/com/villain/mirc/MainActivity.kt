@@ -32,7 +32,6 @@ import com.villain.mirc.ui.VillainShellScreen
 import com.villain.mirc.ui.theme.VillainMircTheme
 import com.villain.mirc.update.UpdateState
 import dagger.hilt.android.AndroidEntryPoint
-import kotlin.system.exitProcess
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -153,11 +152,10 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) viewModel.importMircFolder(uri)
             }
 
-            var pendingExportChannel by remember { mutableStateOf<String?>(null) }
             val exportFolderPicker = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocumentTree(),
             ) { uri ->
-                val targetChannel = pendingExportChannel
+                val targetChannel = viewModel.pendingExportChannel
                 if (uri != null) {
                     if (!targetChannel.isNullOrBlank()) {
                         viewModel.exportChannelLogs(uri, targetChannel)
@@ -165,18 +163,17 @@ class MainActivity : ComponentActivity() {
                         viewModel.exportTodayLogs(uri)
                     }
                 }
-                pendingExportChannel = null
+                viewModel.pendingExportChannel = null
             }
 
-            var pendingDccTargetNick by remember { mutableStateOf<String?>(null) }
             val dccFilePicker = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument(),
             ) { uri ->
-                val target = pendingDccTargetNick
+                val target = viewModel.pendingDccTargetNick
                 if (uri != null && !target.isNullOrBlank()) {
                     viewModel.sendPassiveDccFile(target, uri)
                 }
-                pendingDccTargetNick = null
+                viewModel.pendingDccTargetNick = null
             }
 
             val mslScriptPicker = rememberLauncherForActivityResult(
@@ -276,7 +273,7 @@ class MainActivity : ComponentActivity() {
                     onResetAllSettings = viewModel::resetAllSettings,
                     onOpenLogSearch = {},
                     onExportTodayLogs = {
-                        pendingExportChannel = null
+                        viewModel.pendingExportChannel = null
                         exportFolderPicker.launch(null)
                     },
                     onPickImportFolder = { importFolderPicker.launch(null) },
@@ -329,11 +326,11 @@ class MainActivity : ComponentActivity() {
                     onChannelAction = viewModel::handleChannelAction,
                     onSearchLogs = viewModel::searchLogs,
                     onExportTodayLogs = {
-                        pendingExportChannel = null
+                        viewModel.pendingExportChannel = null
                         exportFolderPicker.launch(null)
                     },
                     onExportChannelLogs = { chan ->
-                        pendingExportChannel = chan
+                        viewModel.pendingExportChannel = chan
                         exportFolderPicker.launch(null)
                     },
                     onUpdateUdsConfig = viewModel::updateUdsConfig,
@@ -343,7 +340,7 @@ class MainActivity : ComponentActivity() {
                     onAcceptDccDownload = viewModel::acceptDccDownload,
                     onRejectDccTransfer = viewModel::rejectDccTransfer,
                     onSendPassiveDcc = { nick ->
-                        pendingDccTargetNick = nick
+                        viewModel.pendingDccTargetNick = nick
                         dccFilePicker.launch(arrayOf("*/*"))
                     },
                     mslScripts = mslScripts,
@@ -362,7 +359,6 @@ class MainActivity : ComponentActivity() {
                     onExitApp = {
                         viewModel.shutdownAndExit {
                             finishAffinity()
-                            exitProcess(0)
                         }
                     },
                 )

@@ -1,8 +1,12 @@
 package com.villain.mirc.core.irc.protocol
 
+import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class IrcMessageParserTest {
@@ -40,8 +44,8 @@ class IrcMessageParserTest {
     }
 
     @Test
-    fun commandBuilderStripsCrlfInjection() {
-        val built = IrcCommandBuilder.privMsg("#bangladesh", "line1\r\nQUIT :injected")
+    fun commandBuilderStripsCrlfAndNulInjection() {
+        val built = IrcCommandBuilder.privMsg("#bangladesh", "line1\u0000\r\nQUIT :injected")
         assertEquals("PRIVMSG #bangladesh :line1QUIT :injected", built)
     }
 
@@ -77,5 +81,90 @@ class IrcMessageParserTest {
         assertEquals("USER ViLLaiN_Irc 0 * :ViLLaiN Irc Android", IrcCommandBuilder.user("ViLLaiN Irc", "ViLLaiN Irc Android"))
         assertEquals("USER Vill_User 0 * :ViLLaiN Irc Android", IrcCommandBuilder.user("Vill_User", "ViLLaiN Irc Android"))
         assertEquals("USER Vill_User 0 * :ViLLaiN Irc Android", IrcCommandBuilder.user("   ", ""))
+    }
+
+    @Test
+    fun decodesNonUtf8LegacyLinesWithWindows1252FallbackWithoutCrashing() = runTest {
+        // Windows-1252 bytes: 0x80 = €, 0xE9 = é, 0x93/0x94 = “/”, 0xFF = ÿ (invalid UTF-8)
+        val legacyLine = byteArrayOf(
+            ':'.code.toByte(), 'A'.code.toByte(), '!'.code.toByte(), 'u'.code.toByte(), '@'.code.toByte(), 'h'.code.toByte(),
+            ' '.code.toByte(), 'P'.code.toByte(), 'R'.code.toByte(), 'I'.code.toByte(), 'V'.code.toByte(),
+            'M'.code.toByte(), 'S'.code.toByte(), 'G'.code.toByte(), ' '.code.toByte(),
+            '#'.code.toByte(), 'b'.code.toByte(), 'd'.code.toByte(), ' '.code.toByte(), ':'.code.toByte(),
+            'C'.code.toByte(), 'a'.code.toByte(), 'f'.code.toByte(), 0xE9.toByte(), ' '.code.toByte(),
+            0x80.toByte(), '5'.code.toByte(), ' '.code.toByte(), 0x93.toByte(), 'h'.code.toByte(), 'i'.code.toByte(),
+            0x94.toByte(), 0x00, 0xFF.toByte(),
+            '\r'.code.toByte(), '\n'.code.toByte(),
+        )
+        val utf8Line = ":B!u@h PRIVMSG #bd :বাংলা UTF-8 😀\r\n".toByteArray(Charsets.UTF_8)
+
+        val reader = IrcLineReader(ByteReadChannel(legacyLine + utf8Line))
+        val first = reader.readLine()
+        val second = reader.readLine()
+        val eof = reader.readLine()
+
+        assertNotNull(first)
+        assertFalse(first!!.contains('\u0000'))
+        val parsedFirst = IrcMessageParser.parse(first)
+        assertNotNull(parsedFirst)
+        assertEquals("PRIVMSG", parsedFirst!!.command)
+        assertEquals("Café €5 “hi”ÿ", parsedFirst.trailing)
+
+        assertEquals(":B!u@h PRIVMSG #bd :বাংলা UTF-8 😀", second)
+        assertNull(eof)
+    }
+
+    @Test
+    fun splitsOversizedPrivMsgActionAndTopicWithin512ByteRfcLimit() {
+        val longText = "Hello বাংলাদেশ 😀 ".repeat(60)
+        val privFrames = IrcCommandBuilder.splitPrivMsg("#bangladesh", longText)
+        assertTrue("Expected multiple PRIVMSG frames", privFrames.size > 1)
+        for (frame in privFrames) {
+            assertTrue(frame.startsWith("PRIVMSG #bangladesh :"))
+            assertTrue(
+                "Frame exceeded 512 bytes: ${frame.toByteArray(Charsets.UTF_8).size + 2}",
+                frame.toByteArray(Charsets.UTF_8).size + 2 <= IrcCommandBuilder.MAX_IRC_LINE_BYTES,
+            )
+        }
+        // Reassembling payloads should preserve valid UTF-8 with no replacement chars
+        val reassembled = privFrames.joinToString("") { it.substringAfter("PRIVMSG #bangladesh :") }
+        assertFalse(reassembled.contains('\uFFFD'))
+
+        val topicFrames = IrcCommandBuilder.splitTopic("#bangladesh", "T".repeat(1_000))
+        assertTrue("Expected multiple TOPIC frames", topicFrames.size >= 2)
+        for (frame in topicFrames) {
+            assertTrue(frame.startsWith("TOPIC #bangladesh :"))
+            assertTrue(frame.toByteArray(Charsets.UTF_8).size + 2 <= IrcCommandBuilder.MAX_IRC_LINE_BYTES)
+        }
+
+        val actionFrames = IrcCommandBuilder.splitOutgoingLine(IrcCommandBuilder.action("#bangladesh", "A".repeat(700)))
+        assertTrue("Expected multiple ACTION frames", actionFrames.size >= 2)
+        for (frame in actionFrames) {
+            assertTrue(frame.startsWith("PRIVMSG #bangladesh :\u0001ACTION "))
+            assertTrue(frame.endsWith("\u0001"))
+            assertTrue(frame.toByteArray(Charsets.UTF_8).size + 2 <= IrcCommandBuilder.MAX_IRC_LINE_BYTES)
+        }
+    }
+
+    @Test
+    fun chunksSaslAuthenticatePayloadInto400ByteFramesWithTrailingPlusOnExactMultiple() {
+        assertEquals(listOf("AUTHENTICATE +"), IrcCommandBuilder.authenticateChunks(""))
+        assertEquals(listOf("AUTHENTICATE short"), IrcCommandBuilder.authenticateChunks("short"))
+
+        val exact400 = "A".repeat(400)
+        assertEquals(
+            listOf("AUTHENTICATE $exact400", "AUTHENTICATE +"),
+            IrcCommandBuilder.authenticateChunks(exact400),
+        )
+
+        val payload850 = "B".repeat(400) + "C".repeat(400) + "D".repeat(50)
+        assertEquals(
+            listOf(
+                "AUTHENTICATE ${"B".repeat(400)}",
+                "AUTHENTICATE ${"C".repeat(400)}",
+                "AUTHENTICATE ${"D".repeat(50)}",
+            ),
+            IrcCommandBuilder.authenticateChunks(payload850),
+        )
     }
 }

@@ -77,21 +77,38 @@ object DccProtocol {
         val tokens = afterName.split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (tokens.size < 3) return null
 
-        val ipInt = tokens[0].toLongOrNull() ?: return null
+        val rawIpToken = tokens[0].trim().removePrefix("[").removeSuffix("]")
+        val ipAddress = if (rawIpToken.contains(':')) {
+            if (!isValidIpv6Literal(rawIpToken)) return null
+            rawIpToken
+        } else {
+            val ipInt = rawIpToken.toLongOrNull() ?: return null
+            if (ipInt !in 0L..0xFFFFFFFFL) return null
+            uint32ToIpv4(ipInt)
+        }
         val port = tokens[1].toIntOrNull() ?: return null
         val size = tokens[2].toLongOrNull() ?: return null
         val passiveToken = tokens.getOrNull(3)
 
-        if (ipInt !in 0L..0xFFFFFFFFL || port !in 0..65535 || size < 0L) return null
+        if (port !in 0..65535 || size < 0L) return null
 
         return DccSendOffer(
             rawFileName = rawName,
             safeFileName = DccExtensionBlocklist.sanitizeFileName(rawName),
-            ipAddress = uint32ToIpv4(ipInt),
+            ipAddress = ipAddress,
             port = port,
             fileSize = size,
             passiveToken = passiveToken,
         )
+    }
+
+    private fun isValidIpv6Literal(candidate: String): Boolean {
+        if (candidate.isEmpty() || candidate.length > 64) return false
+        val withoutZone = candidate.substringBefore('%')
+        if (!withoutZone.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }) {
+            return false
+        }
+        return runCatching { InetAddress.getByName(withoutZone).address.size == 16 }.getOrDefault(false)
     }
 
     /**

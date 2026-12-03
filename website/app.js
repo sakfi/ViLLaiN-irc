@@ -2,6 +2,7 @@
   const REPO = "sakfi/ViLLaiN-irc";
   const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=100`;
   const RELEASES_PAGE = `https://github.com/${REPO}/releases`;
+  const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const FALLBACK_RELEASES = [
     {
@@ -51,13 +52,59 @@
 
   let latestApkUrl = RELEASES_PAGE;
   let latestTag = "v1.0.5";
+  let latestSizeMb = "2.41 MB";
+  let latestTotalDownloads = 0;
+  let statsRevealed = false;
+  let hasLiveTotalCount = false;
+
+  // Centralized timer registries for leak-free cleanup
+  const simTimers = new Set();
+  const widgetTimers = new Set();
+
+  function trackTimer(registry, fn, delayMs) {
+    const id = setTimeout(() => {
+      registry.delete(id);
+      fn();
+    }, delayMs);
+    registry.add(id);
+    return id;
+  }
+
+  function clearTimerRegistry(registry) {
+    registry.forEach(clearTimeout);
+    registry.clear();
+  }
 
   function escapeHtml(str) {
     return String(str)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function safeHttpsUrl(url, fallback = RELEASES_PAGE) {
+    if (typeof url === "string") {
+      const trimmed = url.trim();
+      if (/^https:\/\//i.test(trimmed)) return trimmed;
+    }
+    return fallback;
+  }
+
+  function randInt(min, max) {
+    return min + Math.floor(Math.random() * (max - min + 1));
+  }
+
+  function pickRandom(arr) {
+    return arr[Math.floor(Math.random() * arr.length)];
+  }
+
+  function randomHex8() {
+    const chars = "0123456789ABCDEF";
+    let out = "";
+    for (let i = 0; i < 8; i++) out += chars[Math.floor(Math.random() * 16)];
+    return out;
   }
 
   function nowHHMM() {
@@ -65,11 +112,59 @@
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }
 
+  function getDhakaHour() {
+    try {
+      const h = new Intl.DateTimeFormat("en-US", {
+        timeZone: "Asia/Dhaka",
+        hour: "numeric",
+        hour12: false,
+      }).format(new Date());
+      return Number(h) % 24;
+    } catch {
+      return new Date().getHours();
+    }
+  }
+
+  function getDhakaGreeting() {
+    const hour = getDhakaHour();
+    if (hour >= 5 && hour < 12) {
+      return {
+        period: "morning",
+        line: "Shuvo sokal #bangladesh! Cha niye IRC on korlam.",
+        reply: "Shuvo sokal! Fresh morning vibes on BDCHAT.",
+      };
+    }
+    if (hour >= 12 && hour < 17) {
+      return {
+        period: "afternoon",
+        line: "Shuvo dupur everyone — Dhaka heat is wild today, chilling in #bangladesh.",
+        reply: "Dupurer adda choluk! Stay cool and hydrated.",
+      };
+    }
+    if (hour >= 17 && hour < 22) {
+      return {
+        period: "evening",
+        line: "Shuvo shondha sobai! Office theke fere BDCHAT open korlam.",
+        reply: "Shuvo shondha! Evening crowd is picking up nicely.",
+      };
+    }
+    return {
+      period: "late-night",
+      line: "Late-night #bangladesh adda gang still awake? OLED dark mode saves my eyes.",
+      reply: "Night owls always hold down #bangladesh — zero eye strain on #09090B.",
+    };
+  }
+
   // ---------------------------------------------------------------------------
-  // 1. Mobile Nav Toggle
+  // 1. Hardware-Accelerated Scroll Progress, Navbar State, Parallax & Reveals
   // ---------------------------------------------------------------------------
+  const navbar = document.getElementById("navbar");
+  const scrollProgressBar = document.getElementById("scrollProgressBar");
+  const heroParallaxWrap = document.getElementById("heroParallaxWrap");
+  const navSpyLinks = Array.from(document.querySelectorAll(".nav-links a[data-spy]"));
   const menuToggle = document.getElementById("menuToggle");
   const navLinks = document.getElementById("navLinks");
+
   menuToggle?.addEventListener("click", () => {
     const open = navLinks.classList.toggle("open");
     menuToggle.setAttribute("aria-expanded", String(open));
@@ -81,8 +176,218 @@
     });
   });
 
+  let scrollRafPending = false;
+  function updateScrollEffects() {
+    scrollRafPending = false;
+    const scrollY = window.scrollY || window.pageYOffset || 0;
+    const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+    const progress = Math.min(1, Math.max(0, scrollY / maxScroll));
+
+    if (scrollProgressBar) {
+      scrollProgressBar.style.transform = `scaleX(${progress.toFixed(4)})`;
+    }
+    if (navbar) {
+      navbar.classList.toggle("scrolled", scrollY > 40);
+    }
+    if (heroParallaxWrap) {
+      if (!prefersReducedMotion && window.innerWidth > 960 && scrollY < window.innerHeight * 1.15) {
+        const offsetY = Math.min(26, scrollY * 0.055);
+        heroParallaxWrap.style.transform = `translate3d(0, ${offsetY.toFixed(1)}px, 0)`;
+      } else {
+        heroParallaxWrap.style.transform = "";
+      }
+    }
+  }
+
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (!scrollRafPending) {
+        scrollRafPending = true;
+        requestAnimationFrame(updateScrollEffects);
+      }
+    },
+    { passive: true }
+  );
+  window.addEventListener("resize", () => requestAnimationFrame(updateScrollEffects), { passive: true });
+  updateScrollEffects();
+
+  // Scroll-Spy Navbar via IntersectionObserver
+  const spyTargets = [
+    { id: "demo", el: document.getElementById("demo-section") },
+    { id: "features", el: document.getElementById("features") },
+    { id: "changelog", el: document.getElementById("changelog") },
+    { id: "install", el: document.getElementById("install") },
+  ].filter((t) => t.el);
+
+  function setActiveSpy(id) {
+    navSpyLinks.forEach((link) => {
+      link.classList.toggle("active", link.dataset.spy === id);
+    });
+  }
+
+  if ("IntersectionObserver" in window && spyTargets.length > 0) {
+    const spyObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const match = spyTargets.find((t) => t.el === entry.target);
+            if (match) setActiveSpy(match.id);
+          }
+        }
+      },
+      { rootMargin: "-38% 0px -52% 0px", threshold: 0 }
+    );
+    spyTargets.forEach((t) => spyObserver.observe(t.el));
+  }
+
+  // Staggered Section & Bento Card Reveals
+  const revealObserver =
+    "IntersectionObserver" in window && !prefersReducedMotion
+      ? new IntersectionObserver(
+          (entries, obs) => {
+            for (const entry of entries) {
+              if (entry.isIntersecting) {
+                entry.target.classList.add("is-visible");
+                obs.unobserve(entry.target);
+              }
+            }
+          },
+          { threshold: 0.12 }
+        )
+      : null;
+
+  function registerReveals(root = document) {
+    const nodes = Array.from(root.querySelectorAll(".reveal:not(.is-visible)"));
+    nodes.forEach((el) => {
+      const idx = Number(el.dataset.revealIndex || 0);
+      el.style.setProperty("--reveal-delay", `${Math.min(idx, 8) * 60}ms`);
+      if (revealObserver) {
+        revealObserver.observe(el);
+      } else {
+        el.classList.add("is-visible");
+      }
+    });
+  }
+  registerReveals();
+
+  // Tactical Pointer Spotlight on Bento Cards (Desktop hover)
+  const canHover = window.matchMedia("(hover: hover)").matches;
+  if (canHover && !prefersReducedMotion) {
+    document.querySelectorAll(".bento-card").forEach((card) => {
+      card.addEventListener(
+        "pointermove",
+        (e) => {
+          const rect = card.getBoundingClientRect();
+          card.style.setProperty("--mouse-x", `${(e.clientX - rect.left).toFixed(1)}px`);
+          card.style.setProperty("--mouse-y", `${(e.clientY - rect.top).toFixed(1)}px`);
+        },
+        { passive: true }
+      );
+    });
+  }
+
+  // Animated Total Downloads Count-Up
+  const statTotalEl = document.getElementById("statTotalDownloads");
+  const releaseStatsEl = document.getElementById("releaseStats");
+  let countUpRaf = null;
+
+  function animateTotalDownloads(targetValue) {
+    if (!statTotalEl) return;
+    if (countUpRaf) cancelAnimationFrame(countUpRaf);
+    const target = Math.max(0, Number(targetValue) || 0);
+    if (prefersReducedMotion || target === 0) {
+      statTotalEl.textContent = target.toLocaleString();
+      return;
+    }
+    const duration = 760;
+    const start = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      statTotalEl.textContent = Math.round(target * eased).toLocaleString();
+      if (t < 1) {
+        countUpRaf = requestAnimationFrame(step);
+      } else {
+        statTotalEl.textContent = target.toLocaleString();
+        countUpRaf = null;
+      }
+    };
+    countUpRaf = requestAnimationFrame(step);
+  }
+
+  if (releaseStatsEl && "IntersectionObserver" in window) {
+    const statsObs = new IntersectionObserver(
+      (entries, obs) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            statsRevealed = true;
+            if (hasLiveTotalCount) animateTotalDownloads(latestTotalDownloads);
+            obs.unobserve(entry.target);
+          }
+        }
+      },
+      { threshold: 0.2 }
+    );
+    statsObs.observe(releaseStatsEl);
+  } else {
+    statsRevealed = true;
+  }
+
+  // Mobile Sticky Download Bar (< 768px)
+  const mobileStickyBar = document.getElementById("mobileStickyBar");
+  const heroCtaEl = document.getElementById("heroCta");
+  const footerDownloadEl = document.getElementById("footerDownloadBtn");
+  let heroCtaVisible = true;
+  let footerVisible = false;
+
+  function syncMobileStickyBar() {
+    if (!mobileStickyBar) return;
+    const show = !heroCtaVisible && !footerVisible;
+    mobileStickyBar.classList.toggle("visible", show);
+    mobileStickyBar.setAttribute("aria-hidden", String(!show));
+  }
+
+  if ("IntersectionObserver" in window && mobileStickyBar) {
+    const stickyObs = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.target === heroCtaEl) heroCtaVisible = entry.isIntersecting;
+          if (entry.target === footerDownloadEl) footerVisible = entry.isIntersecting;
+        }
+        syncMobileStickyBar();
+      },
+      { threshold: 0.1 }
+    );
+    if (heroCtaEl) stickyObs.observe(heroCtaEl);
+    if (footerDownloadEl) stickyObs.observe(footerDownloadEl);
+  }
+
   // ---------------------------------------------------------------------------
-  // 2. Authentic mIRC Switchbar & Continuously Playing Live BDCHAT Feed
+  // 2. One-Click Server Copy ([ irc.bdchat.com:6667 ])
+  // ---------------------------------------------------------------------------
+  const copyServerBtn = document.getElementById("copyServerBtn");
+  const copyServerLabel = document.getElementById("copyServerLabel");
+  let serverCopyResetTimer = null;
+
+  copyServerBtn?.addEventListener("click", async () => {
+    const addr = copyServerBtn.dataset.server || "irc.bdchat.com:6667";
+    clearTimeout(serverCopyResetTimer);
+    try {
+      await navigator.clipboard.writeText(addr);
+      copyServerBtn.classList.add("copied");
+      if (copyServerLabel) copyServerLabel.textContent = "Copied!";
+    } catch {
+      if (copyServerLabel) copyServerLabel.textContent = "Copy Failed";
+    }
+    serverCopyResetTimer = setTimeout(() => {
+      copyServerBtn.classList.remove("copied");
+      if (copyServerLabel) copyServerLabel.textContent = "Copy";
+    }, 1800);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3. Procedural, Unscripted #bangladesh IRC Simulator (Fisher-Yates Shuffle Bag)
   // ---------------------------------------------------------------------------
   const simLog = document.getElementById("simLog");
   const simForm = document.getElementById("simForm");
@@ -91,21 +396,58 @@
   const replaySimBtn = document.getElementById("replaySimBtn");
   const liveToggleBtn = document.getElementById("liveToggleBtn");
   const liveToggleLabel = document.getElementById("liveToggleLabel");
+  const whoisQuickChip = document.getElementById("whoisQuickChip");
   const switchTabs = Array.from(document.querySelectorAll(".switch-tab"));
 
-  let simNick = "Vill_User";
+  const DEFAULT_SIM_NICK = "Vill_User";
+
+  const ROOM_MEMBERS = [
+    "Nabil_DHK",
+    "Tanjim",
+    "Rafiul99",
+    "Sadia_BD",
+    "Tanvir_CTG",
+    "Mehedi",
+    "Arif_Sylhet",
+    "Farhan_M",
+    "Shuvo_X",
+    "Nadia_99",
+    "Rakib_BD",
+    "Imran_DHK",
+    "Zarin_K",
+    "Sajid_4G",
+    "Mahmud_X",
+  ];
+
+  const VISITOR_CLONES = ["SpamBot_41", "AdFlood_9", "LinkDrop_77", "Guest_8841", "CloneX_23"];
+
+  let simNick = DEFAULT_SIM_NICK;
+  let simHost = "~uid@BDCHAT-4A19F2C0.IP";
   let simPort = 6667;
   let simLatency = 28;
-  let activeTab = "channel"; // "status" | "channel"
+  let activeTab = "channel";
   let isLive = true;
-  let bootTimers = [];
-  let streamTimer = null;
-  let streamIndex = 0;
+  let activeRoomNicks = new Set(["@ViLLaiN", "@UDS_Radar", "+Nabil_DHK", "Tanjim", "Rafiul99", "Sadia_BD", "Tanvir_CTG", "Mehedi"]);
+  let lastSpeaker = "Nabil_DHK";
 
   const buffers = {
     status: [],
     channel: [],
   };
+
+  function generateSessionIdentity() {
+    simNick = DEFAULT_SIM_NICK;
+    simHost = `~uid@BDCHAT-${randomHex8()}.IP`;
+    simPort = Math.random() < 0.75 ? 6667 : 7000;
+    simLatency = randInt(19, 46);
+    if (whoisQuickChip) {
+      whoisQuickChip.dataset.cmd = `/whois ${simNick}`;
+      whoisQuickChip.textContent = `/whois ${simNick}`;
+    }
+    if (simInput) {
+      simInput.placeholder = `Type /help, /whois ${simNick}, /port or chat in #bangladesh...`;
+    }
+  }
 
   function pushLine(tabName, html) {
     const entry = `<span class="log-ts">[${nowHHMM()}]</span>${html}`;
@@ -132,7 +474,15 @@
   function renderActiveBuffer() {
     if (!simLog) return;
     simLog.innerHTML = "";
-    buffers[activeTab].forEach(appendDomLine);
+    const fragment = document.createDocumentFragment();
+    for (const entryHtml of buffers[activeTab]) {
+      const div = document.createElement("div");
+      div.className = "log-line";
+      div.innerHTML = entryHtml;
+      fragment.appendChild(div);
+    }
+    simLog.appendChild(fragment);
+    simLog.scrollTop = simLog.scrollHeight;
   }
 
   switchTabs.forEach((btn) => {
@@ -153,89 +503,291 @@
     if (simPortBadge) simPortBadge.textContent = `${simPort} • ${simLatency}ms`;
   }
 
-  const LIVE_STREAM_EVENTS = [
-    () => {
-      pushLine("channel", `<span class="log-ok">* JOIN:</span> <span class="log-member">DhakaBoy</span> (~uid@BDCHAT-4A19F2C0.IP) joined #bangladesh`);
-    },
-    () => {
-      pushLine("channel", `<span class="log-member">&lt;DhakaBoy&gt;</span> Assalamu alaikum everyone! New Android app is super fast`);
-    },
-    () => {
-      pushLine("channel", `<span class="log-op">&lt;@ViLLaiN&gt;</span> Walaikum assalam DhakaBoy — glad ${escapeHtml(latestTag)} is running smooth on mobile.`);
-    },
-    () => {
-      const ms = 22 + Math.floor(Math.random() * 17);
-      updateLatencyBadge(simPort, ms);
-      pushLine("status", `<span class="log-warn">&lt;- PING :happy.bdchat.com</span> <span class="log-ok">→ PONG (${ms}ms)</span>`);
-      pushLine("channel", `<span class="log-warn">* [Watchdog]</span> Keepalive PONG from happy.bdchat.com (${ms}ms on port ${simPort})`);
-    },
-    () => {
-      pushLine("channel", `<span class="log-op">&lt;@UDS_Radar&gt;</span> [SCAN] #bangladesh IAL 100% synced • 0 clones • flood guard armed`);
-    },
-    () => {
-      pushLine("channel", `<span class="log-member">&lt;Arif_BD&gt;</span> Anyone testing port fallback on 5G? Switched Wi-Fi → 5G without dropping`);
-    },
-    () => {
-      pushLine("channel", `<span class="log-op">&lt;@ViLLaiN&gt;</span> Yup, ForegroundService + 6667→7000→9000 failover handles handoffs automatically.`);
-    },
-    () => {
-      pushLine("channel", `<span class="log-op">&lt;@UDS_Radar&gt;</span> [BLOCK] Blocked spam invite link from Guest9182 (score 75/100) — timed ban 1800s`);
-    },
-    () => {
-      pushLine("channel", `<span class="log-quit">* QUIT:</span> Guest9182 (Kicked by @UDS_Radar: Unauthorized invite/ad link)`);
-    },
-    () => {
-      pushLine("channel", `<span class="log-member">&lt;Nadia_99&gt;</span> Love the matte dark OLED theme, zero lag even when room is busy`);
-    },
-    () => {
-      const ms = 24 + Math.floor(Math.random() * 14);
-      updateLatencyBadge(simPort, ms);
-      pushLine("status", `<span class="log-warn">&lt;- PING :happy.bdchat.com</span> <span class="log-ok">→ PONG (${ms}ms)</span>`);
-      pushLine("channel", `<span class="log-ok">* [Auto-Updater]</span> Verified signed release ${escapeHtml(latestTag)} on GitHub Releases`);
-    },
-  ];
-
-  function scheduleNextStreamTick() {
-    clearTimeout(streamTimer);
-    if (!isLive) return;
-    const delay = 2500 + Math.floor(Math.random() * 1500);
-    streamTimer = setTimeout(() => {
-      if (!isLive) return;
-      const fn = LIVE_STREAM_EVENTS[streamIndex % LIVE_STREAM_EVENTS.length];
-      streamIndex++;
-      fn();
-      scheduleNextStreamTick();
-    }, delay);
+  function fmtMsg(nick, text, isOp = false) {
+    if (!isOp) lastSpeaker = nick.replace(/^[@+]/, "");
+    const cls = isOp ? "log-op" : "log-member";
+    return `<span class="${cls}">&lt;${escapeHtml(nick)}&gt;</span> ${text}`;
   }
 
-  function playBootSequence() {
-    bootTimers.forEach(clearTimeout);
-    bootTimers = [];
-    clearTimeout(streamTimer);
-    buffers.status = [];
-    buffers.channel = [];
-    streamIndex = 0;
-    updateLatencyBadge(6667, 28);
-    renderActiveBuffer();
-
-    const bootSteps = [
-      [120, "status", `<span class="log-warn">* Connecting to irc.bdchat.com:6667 (BDCHAT)...</span>`],
-      [120, "channel", `<span class="log-warn">* Connecting to irc.bdchat.com:6667 (BDCHAT)...</span>`],
-      [520, "status", `<span class="log-ok">* TCP socket established (ForegroundService: remoteMessaging)</span>`],
-      [900, "status", `<span class="log-warn">&lt;- PING :happy.bdchat.com (pre-reg cookie)</span>`],
-      [1150, "status", `<span class="log-ok">-&gt; PONG :happy.bdchat.com</span>`],
-      [1550, "status", `<span class="log-ok">* 001 Welcome to the BDCHAT IRC Network, ${escapeHtml(simNick)}!</span>`],
-      [1550, "channel", `<span class="log-ok">* 001 Welcome to BDCHAT, ${escapeHtml(simNick)}! (happy.bdchat.com)</span>`],
-      [2000, "channel", `<span class="log-ok">* JOIN: Auto-joining #bangladesh...</span>`],
-      [2450, "channel", `<span class="log-ok">* Now talking in #bangladesh (Topic: Official BDCHAT Room)</span>`],
-      [2900, "channel", `<span class="log-op">&lt;@ViLLaiN&gt;</span> Welcome to #bangladesh! Type <span class="log-warn">/help</span>, <span class="log-warn">/whois Vill_User</span>, or <span class="log-warn">/port</span> below.`],
+  // 16+ Procedural Multi-Turn Conversations & Protocol Events
+  function buildScenarioPool() {
+    const g = getDhakaGreeting();
+    return [
+      {
+        id: "dhaka-greeting",
+        steps: [
+          { tab: "channel", html: () => fmtMsg("Nabil_DHK", escapeHtml(g.line)) },
+          { tab: "channel", html: () => fmtMsg("Sadia_BD", escapeHtml(g.reply)) },
+        ],
+      },
+      {
+        id: "5g-handoff",
+        steps: [
+          { tab: "channel", html: () => fmtMsg("Arif_Sylhet", "Just switched from home Wi-Fi to GP 5G on the road — didn't even drop from #bangladesh.") },
+          { tab: "channel", html: () => fmtMsg("@ViLLaiN", "ConnectivityManager handoff + ForegroundService keeps the Ktor socket alive seamlessly.", true) },
+          { tab: "channel", html: () => fmtMsg("Tanjim", "Facts, older IRC apps always ghosted my nick on tower switches.") },
+        ],
+      },
+      {
+        id: "port-failover",
+        steps: [
+          { tab: "channel", html: () => fmtMsg("Tanvir_CTG", "My office Wi-Fi blocks 6667, how did ViLLaiN Irc connect so fast?") },
+          { tab: "channel", html: () => fmtMsg("Rafiul99", "It auto-cycles 6667 → 7000 → 9000 on timeout. Zero manual port edits needed.") },
+          { tab: "channel", html: () => fmtMsg("Tanvir_CTG", "Nice, landed right on port 7000 in like 2 seconds.") },
+        ],
+      },
+      {
+        id: "msl-scripts",
+        steps: [
+          { tab: "channel", html: () => fmtMsg("Mehedi", "Wait, does this actually load .mrc scripts from desktop mIRC?") },
+          { tab: "channel", html: () => fmtMsg("@ViLLaiN", "Yep — SAF importer pulls .mrc / .ini / .spo straight into sandboxed storage with full alias &amp; timer support.", true) },
+          { tab: "channel", html: () => fmtMsg("Mehedi", "Importing my old BDCHAT slap &amp; greet aliases tonight haha.") },
+        ],
+      },
+      {
+        id: "dcc-transfer",
+        steps: [
+          { tab: "channel", html: () => fmtMsg("Farhan_M", "Sent a 14 MB log archive to Shuvo_X over Passive DCC on Robi 4G.") },
+          { tab: "channel", html: () => fmtMsg("Shuvo_X", "Got it cleanly in Downloads! CGNAT-safe reverse DCC actually works on mobile.") },
+        ],
+      },
+      {
+        id: "cricket-chat",
+        steps: [
+          { tab: "channel", html: () => fmtMsg("Rakib_BD", "Anyone watching the match? Need 34 off 24 balls right now.") },
+          { tab: "channel", html: () => fmtMsg("Imran_DHK", "My stream is 20 seconds behind, no spoilers in #bangladesh pls 😂") },
+          { tab: "channel", html: () => fmtMsg("Nadia_99", "Classic BD cricket heart attack incoming.") },
+        ],
+      },
+      {
+        id: "dhaka-traffic",
+        steps: [
+          { tab: "channel", html: () => fmtMsg("Zarin_K", "Stuck near Farmgate flyover for 40 mins, IRC is literally keeping me sane.") },
+          { tab: "channel", html: () => fmtMsg("Sajid_4G", "At least IRC uses like 2 KB/min compared to scrolling video feeds.") },
+        ],
+      },
+      {
+        id: "late-night-adda",
+        steps: [
+          { tab: "channel", html: () => fmtMsg("Mahmud_X", "Nothing beats classic BDCHAT adda at night. Feels like 2008 mIRC days again.") },
+          { tab: "channel", html: () => fmtMsg("Sadia_BD", "Except now it's matte OLED dark mode right in my pocket.") },
+        ],
+      },
+      {
+        id: "uds-clone-block",
+        steps: [
+          {
+            tab: "channel",
+            html: () => {
+              const bot = pickRandom(VISITOR_CLONES);
+              const hex = randomHex8();
+              return `<span class="log-ok">* JOIN:</span> <span class="log-member">${escapeHtml(bot)}</span> (~x@BDCHAT-${hex}.IP) joined #bangladesh`;
+            },
+          },
+          {
+            tab: "channel",
+            html: () => {
+              const hex = randomHex8();
+              return `<span class="log-op">&lt;@UDS_Radar&gt;</span> [BLOCK] Clone/invite burst detected (score 88/100) → <span class="log-warn">MODE #bangladesh +b *!*@BDCHAT-${hex}.IP</span> (30m)`;
+            },
+          },
+          {
+            tab: "channel",
+            html: () => `<span class="log-quit">* KICK:</span> ${escapeHtml(pickRandom(VISITOR_CLONES))} was kicked by @UDS_Radar (Automated flood/ad defense)`,
+          },
+        ],
+      },
+      {
+        id: "mode-voice",
+        steps: [
+          {
+            tab: "channel",
+            html: () => {
+              const nick = pickRandom(ROOM_MEMBERS);
+              activeRoomNicks.add(`+${nick}`);
+              return `<span class="log-warn">* MODE:</span> @ViLLaiN sets mode <span class="log-ok">+v ${escapeHtml(nick)}</span> on #bangladesh`;
+            },
+          },
+          { tab: "channel", html: () => fmtMsg("Rafiul99", "Welcome to the voiced crew!") },
+        ],
+      },
+      {
+        id: "ping-watchdog",
+        steps: [
+          {
+            tab: "status",
+            html: () => {
+              const ms = randInt(19, 44);
+              updateLatencyBadge(simPort, ms);
+              return `<span class="log-warn">&lt;- PING :happy.bdchat.com</span> <span class="log-ok">→ PONG (${ms}ms)</span>`;
+            },
+          },
+          {
+            tab: "channel",
+            html: () => `<span class="log-warn">* [Watchdog]</span> Keepalive PONG from happy.bdchat.com (${simLatency}ms on port ${simPort})`,
+          },
+        ],
+      },
+      {
+        id: "join-quit-organic",
+        steps: [
+          {
+            tab: "channel",
+            html: () => {
+              const nick = pickRandom(ROOM_MEMBERS);
+              activeRoomNicks.add(nick);
+              return `<span class="log-ok">* JOIN:</span> <span class="log-member">${escapeHtml(nick)}</span> (~uid@BDCHAT-${randomHex8()}.IP) joined #bangladesh`;
+            },
+          },
+          {
+            tab: "channel",
+            html: () => {
+              const qNick = `Guest_${randInt(100, 999)}`;
+              return `<span class="log-quit">* QUIT:</span> ${escapeHtml(qNick)} (~m@BDCHAT-${randomHex8()}.IP) (Ping timeout: 180 seconds)`;
+            },
+          },
+        ],
+      },
+      {
+        id: "auto-updater-talk",
+        steps: [
+          { tab: "channel", html: () => fmtMsg("Nadia_99", `Just updated to ${escapeHtml(latestTag)} straight from Settings → About &amp; Update.`) },
+          { tab: "channel", html: () => fmtMsg("Farhan_M", "Love that it verifies the signed APK and shows the exact GitHub changelog inside the dialog.") },
+        ],
+      },
+      {
+        id: "ctrl-k-colors",
+        steps: [
+          { tab: "channel", html: () => fmtMsg("Shuvo_X", "Even legacy Ctrl+K 99-color scripts render cleanly without breaking full-text search.") },
+          { tab: "channel", html: () => fmtMsg("@ViLLaiN", "Room FTS4 indexes stripped plain text separately so colored lines stay 100% searchable.", true) },
+        ],
+      },
+      {
+        id: "nickserv-vault",
+        steps: [
+          { tab: "channel", html: () => fmtMsg("Imran_DHK", "Does Auto-Identify store NickServ passwords safely?") },
+          { tab: "channel", html: () => fmtMsg("Nabil_DHK", "Hardware-backed Android Keystore CredentialVault + raw log masking on PASS/IDENTIFY.") },
+        ],
+      },
+      {
+        id: "doze-battery",
+        steps: [
+          { tab: "channel", html: () => fmtMsg("Sajid_4G", "Left ViLLaiN Irc running in background for 6 hours on Android 16 — barely touched 1% battery.") },
+          { tab: "channel", html: () => fmtMsg("Mehedi", "Zero busy-polling! Event-driven logger + idle-aware PING watchdog makes a huge difference.") },
+        ],
+      },
     ];
+  }
 
-    bootSteps.forEach(([ms, tab, html]) => {
-      bootTimers.push(setTimeout(() => pushLine(tab, html), ms));
+  let scenarioBag = [];
+  let lastScenarioId = null;
+
+  function refillScenarioBag() {
+    const pool = buildScenarioPool();
+    // Fisher-Yates shuffle
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    // Prevent immediate repeat across bag boundary
+    if (pool.length > 1 && pool[pool.length - 1].id === lastScenarioId) {
+      [pool[0], pool[pool.length - 1]] = [pool[pool.length - 1], pool[0]];
+    }
+    scenarioBag = pool;
+  }
+
+  function nextScenario() {
+    if (scenarioBag.length === 0) refillScenarioBag();
+    const item = scenarioBag.pop();
+    lastScenarioId = item.id;
+    return item;
+  }
+
+  let streamPausedForHidden = false;
+
+  function runScenarioChain() {
+    if (!isLive || document.hidden) return;
+    const scenario = nextScenario();
+    const steps = scenario.steps;
+
+    let cumulative = 0;
+    steps.forEach((step, idx) => {
+      if (idx > 0) {
+        cumulative += randInt(1100, 1800); // rapid follow-up inside multi-turn thread
+      }
+      trackTimer(
+        simTimers,
+        () => {
+          if (!isLive || document.hidden) return;
+          pushLine(step.tab, step.html());
+        },
+        cumulative
+      );
     });
 
-    bootTimers.push(setTimeout(() => scheduleNextStreamTick(), 3400));
+    // Human-like inter-event jitter: 1.5s–6.5s, with ~12% chance of a ~7s quiet lull
+    const isQuietLull = Math.random() < 0.12;
+    const nextGap = isQuietLull ? randInt(6600, 7400) : randInt(1500, 6500);
+    trackTimer(simTimers, runScenarioChain, cumulative + nextGap);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      streamPausedForHidden = true;
+      clearTimerRegistry(simTimers);
+    } else if (streamPausedForHidden && isLive) {
+      streamPausedForHidden = false;
+      trackTimer(simTimers, runScenarioChain, randInt(1200, 2200));
+    }
+  });
+
+  function playBootSequence() {
+    clearTimerRegistry(simTimers);
+    buffers.status = [];
+    buffers.channel = [];
+    scenarioBag = [];
+    lastScenarioId = null;
+
+    generateSessionIdentity();
+    updateLatencyBadge(simPort, simLatency);
+    renderActiveBuffer();
+
+    const namesSample = ["@ViLLaiN", "@UDS_Radar", "+Nabil_DHK", "Sadia_BD", "Tanjim", "Rafiul99", "Tanvir_CTG", simNick];
+    activeRoomNicks = new Set(namesSample);
+
+    const bootSteps = [];
+    if (simPort === 7000) {
+      bootSteps.push([100, "status", `<span class="log-warn">* Connecting to irc.bdchat.com:6667 (BDCHAT)...</span>`]);
+      bootSteps.push([100, "channel", `<span class="log-warn">* Connecting to irc.bdchat.com:6667 (BDCHAT)...</span>`]);
+      bootSteps.push([540, "status", `<span class="log-quit">* Port 6667 timed out → auto-failing over to irc.bdchat.com:7000...</span>`]);
+      bootSteps.push([540, "channel", `<span class="log-warn">* Port 6667 busy → switching to backup port 7000...</span>`]);
+    } else {
+      bootSteps.push([100, "status", `<span class="log-warn">* Connecting to irc.bdchat.com:6667 (BDCHAT)...</span>`]);
+      bootSteps.push([100, "channel", `<span class="log-warn">* Connecting to irc.bdchat.com:6667 (BDCHAT)...</span>`]);
+    }
+
+    const offset = simPort === 7000 ? 450 : 0;
+    bootSteps.push(
+      [500 + offset, "status", `<span class="log-ok">* TCP socket established on port ${simPort} (ForegroundService: remoteMessaging)</span>`],
+      [820 + offset, "status", `<span class="log-warn">&lt;- PING :happy.bdchat.com (pre-reg cookie)</span>`],
+      [1040 + offset, "status", `<span class="log-ok">-&gt; PONG :happy.bdchat.com (${simLatency}ms)</span>`],
+      [1380 + offset, "status", `<span class="log-ok">* 001 Welcome to the BDCHAT IRC Network, ${escapeHtml(simNick)}! (${escapeHtml(simHost)})</span>`],
+      [1380 + offset, "channel", `<span class="log-ok">* 001 Welcome to BDCHAT, ${escapeHtml(simNick)}! (happy.bdchat.com:${simPort})</span>`],
+      [1760 + offset, "channel", `<span class="log-ok">* JOIN: Auto-joining #bangladesh...</span>`],
+      [2120 + offset, "status", `<span class="log-ok">* 353 ${escapeHtml(simNick)} = #bangladesh :${escapeHtml(namesSample.join(" "))}</span>`],
+      [2180 + offset, "channel", `<span class="log-ok">* Now talking in #bangladesh (${namesSample.length} users • Topic: Official BDCHAT Room)</span>`],
+      [
+        2620 + offset,
+        "channel",
+        `<span class="log-op">&lt;@ViLLaiN&gt;</span> Welcome ${escapeHtml(simNick)}! Try <span class="log-warn">/help</span>, <span class="log-warn">/whois ${escapeHtml(simNick)}</span>, <span class="log-warn">/port</span>, or say hi below.`,
+      ]
+    );
+
+    bootSteps.forEach(([ms, tab, html]) => {
+      trackTimer(simTimers, () => pushLine(tab, html), ms);
+    });
+
+    trackTimer(simTimers, runScenarioChain, 3200 + offset);
   }
 
   liveToggleBtn?.addEventListener("click", () => {
@@ -244,11 +796,52 @@
     liveToggleBtn.setAttribute("aria-pressed", String(isLive));
     if (liveToggleLabel) liveToggleLabel.textContent = isLive ? "LIVE" : "PAUSED";
     if (isLive) {
-      scheduleNextStreamTick();
+      trackTimer(simTimers, runScenarioChain, randInt(900, 1600));
     } else {
-      clearTimeout(streamTimer);
+      clearTimerRegistry(simTimers);
     }
   });
+
+  function generateVisitorReply(text) {
+    const cleanNick = escapeHtml(simNick);
+    const responder = Math.random() < 0.5 ? "@ViLLaiN" : lastSpeaker || "Nabil_DHK";
+    const isOp = responder.startsWith("@");
+
+    if (/\b(hi|hello|hey|salam|assalam|hlw|yo)\b/i.test(text)) {
+      return fmtMsg(
+        "@ViLLaiN",
+        `Walaikum Assalam ${cleanNick}! Glad to see you in #bangladesh — grab ${escapeHtml(latestTag)} (${escapeHtml(latestSizeMb)}) to join live.`,
+        true
+      );
+    }
+    if (/\b(port|connect|timeout|6667|7000|9000|failover|server)\b/i.test(text)) {
+      return fmtMsg(
+        "@ViLLaiN",
+        `${cleanNick}: BDCHAT auto-cycles 6667 → 7000 → 9000 whenever a carrier firewall blocks a port. Try <span class="log-warn">/port</span> to test live!`,
+        true
+      );
+    }
+    if (/\b(apk|version|download|update|install|release)\b/i.test(text)) {
+      return fmtMsg(
+        responder,
+        `${cleanNick}: Latest signed build is ${escapeHtml(latestTag)} (${escapeHtml(latestSizeMb)}). Direct APK button is right next to this terminal.`,
+        isOp
+      );
+    }
+    if (/\b(script|msl|mrc|alias|dcc|radar|uds)\b/i.test(text)) {
+      return fmtMsg(
+        "@ViLLaiN",
+        `${cleanNick}: ViLLaiN Irc runs native mSL scripts (.mrc/.ini), Passive DCC over CGNAT, and @UDS_Radar flood/clone defense.`,
+        true
+      );
+    }
+    const generalReplies = [
+      `Haha true ${cleanNick}! #bangladesh is always active on BDCHAT.`,
+      `Welcome to the room ${cleanNick} — how's the connection holding up on your end?`,
+      `Good to have you here ${cleanNick}! Try /clonescan or /port to see the engine in action.`,
+    ];
+    return fmtMsg(responder, escapeHtml(pickRandom(generalReplies)), isOp);
+  }
 
   function handleSimCommand(raw) {
     const text = raw.trim();
@@ -263,27 +856,43 @@
         pushLine(activeTab, `<span class="log-warn">* Commands:</span> /help, /whois &lt;nick&gt;, /port, /clonescan, /nick &lt;name&gt;, /me &lt;action&gt;, /clear`);
       } else if (cmd === "whois") {
         const target = args || simNick;
-        pushLine(activeTab, `<span class="log-warn">* [WHOIS]</span> ${escapeHtml(target)} (${escapeHtml(target.toLowerCase())}@BDCHAT-Mobile.IP) — ViLLaiN Irc Android`);
-        pushLine(activeTab, `<span class="log-ok">* [WHOIS]</span> Channels: #bangladesh | Server: happy.bdchat.com | Idle: 0s`);
+        const host = target.toLowerCase() === simNick.toLowerCase() ? simHost : `~uid@BDCHAT-${randomHex8()}.IP`;
+        pushLine(activeTab, `<span class="log-warn">* [WHOIS]</span> ${escapeHtml(target)} (${escapeHtml(host)}) — ViLLaiN Irc Android`);
+        pushLine(activeTab, `<span class="log-ok">* [WHOIS]</span> Channels: #bangladesh | Server: happy.bdchat.com:${simPort} | Latency: ${simLatency}ms`);
       } else if (cmd === "port") {
         const order = [6667, 7000, 9000];
         const nextPort = order[(order.indexOf(simPort) + 1) % order.length];
         pushLine("status", `<span class="log-warn">* Port ${simPort} failover → connecting irc.bdchat.com:${nextPort}...</span>`);
         pushLine("channel", `<span class="log-warn">* Port ${simPort} failover → switching to irc.bdchat.com:${nextPort}...</span>`);
-        const nextMs = 22 + (nextPort % 17);
+        const nextMs = randInt(19, 43);
         updateLatencyBadge(nextPort, nextMs);
-        setTimeout(() => {
-          pushLine("status", `<span class="log-ok">* Reconnected on irc.bdchat.com:${nextPort} (${nextMs}ms)</span>`);
-          pushLine("channel", `<span class="log-ok">* Reconnected cleanly on port ${nextPort} — #bangladesh synced</span>`);
-        }, 420);
+        trackTimer(
+          simTimers,
+          () => {
+            pushLine("status", `<span class="log-ok">* Reconnected on irc.bdchat.com:${nextPort} (${nextMs}ms)</span>`);
+            pushLine("channel", `<span class="log-ok">* Reconnected cleanly on port ${nextPort} — #bangladesh synced</span>`);
+          },
+          420
+        );
       } else if (cmd === "clonescan") {
-        pushLine("channel", `<span class="log-op">&lt;@UDS_Radar&gt;</span> Scanning IAL hosts in #bangladesh...`);
-        setTimeout(() => {
-          pushLine("channel", `<span class="log-ok">* [UDS] 0 clones detected in #bangladesh (IAL 100% synced)</span>`);
-        }, 350);
+        pushLine("channel", `<span class="log-op">&lt;@UDS_Radar&gt;</span> Scanning ${activeRoomNicks.size} IAL hosts in #bangladesh...`);
+        trackTimer(
+          simTimers,
+          () => {
+            pushLine("channel", `<span class="log-ok">* [UDS] 0 clones detected across ${activeRoomNicks.size} users (IAL 100% synced)</span>`);
+          },
+          360
+        );
       } else if (cmd === "nick" && args) {
         const old = simNick;
         simNick = args.split(/\s+/)[0].slice(0, 20);
+        if (whoisQuickChip) {
+          whoisQuickChip.dataset.cmd = `/whois ${simNick}`;
+          whoisQuickChip.textContent = `/whois ${simNick}`;
+        }
+        if (simInput) {
+          simInput.placeholder = `Type /help, /whois ${simNick}, /port or chat in #bangladesh...`;
+        }
         pushLine("channel", `<span class="log-ok">* ${escapeHtml(old)} is now known as ${escapeHtml(simNick)}</span>`);
       } else if (cmd === "me" && args) {
         pushLine("channel", `<span class="log-action">* ${escapeHtml(simNick)} ${escapeHtml(args)}</span>`);
@@ -295,11 +904,13 @@
       }
     } else {
       pushLine("channel", `<span class="log-nick">&lt;${escapeHtml(simNick)}&gt;</span> ${escapeHtml(text)}`);
-      if (/hi|hello|salam|hey/i.test(text)) {
-        setTimeout(() => {
-          pushLine("channel", `<span class="log-op">&lt;@ViLLaiN&gt;</span> Walaikum Assalam ${escapeHtml(simNick)}! Grab ${escapeHtml(latestTag)} to join live.`);
-        }, 550);
-      }
+      trackTimer(
+        simTimers,
+        () => {
+          pushLine("channel", generateVisitorReply(text));
+        },
+        randInt(520, 950)
+      );
     }
   }
 
@@ -310,7 +921,7 @@
     simInput.value = "";
   });
 
-  document.querySelectorAll(".cmd-chip").forEach((chip) => {
+  document.querySelectorAll(".quick-cmds .cmd-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       const cmd = chip.getAttribute("data-cmd");
       if (cmd) handleSimCommand(cmd);
@@ -321,7 +932,7 @@
   playBootSequence();
 
   // ---------------------------------------------------------------------------
-  // 3. Smart Port Fallback Interactive Bento Widget
+  // 4. Smart Port Fallback Interactive Bento Widget
   // ---------------------------------------------------------------------------
   const simulateFailoverBtn = document.getElementById("simulateFailoverBtn");
   const portDemoStatus = document.getElementById("portDemoStatus");
@@ -329,7 +940,7 @@
   let failoverRunning = false;
 
   simulateFailoverBtn?.addEventListener("click", () => {
-    if (failoverRunning) return;
+    if (failoverRunning || portNodes.length < 3 || !portDemoStatus) return;
     failoverRunning = true;
     simulateFailoverBtn.disabled = true;
 
@@ -338,70 +949,237 @@
     portNodes[0].classList.add("active");
     portDemoStatus.textContent = "Connecting to irc.bdchat.com:6667...";
 
-    setTimeout(() => {
-      portNodes[0].classList.remove("active");
-      portNodes[0].classList.add("failed");
-      portNodes[1].classList.add("active");
-      portDemoStatus.textContent = "Port 6667 timed out → trying 7000...";
-    }, 900);
+    trackTimer(
+      widgetTimers,
+      () => {
+        portNodes[0].classList.remove("active");
+        portNodes[0].classList.add("failed");
+        portNodes[1].classList.add("active");
+        portDemoStatus.textContent = "Port 6667 timed out → trying 7000...";
+      },
+      850
+    );
 
-    setTimeout(() => {
-      portNodes[1].classList.remove("active");
-      portNodes[1].classList.add("failed");
-      portNodes[2].classList.add("active");
-      portDemoStatus.textContent = "Port 7000 blocked → switching to 9000...";
-    }, 1850);
+    trackTimer(
+      widgetTimers,
+      () => {
+        portNodes[1].classList.remove("active");
+        portNodes[1].classList.add("failed");
+        portNodes[2].classList.add("active");
+        portDemoStatus.textContent = "Port 7000 blocked → switching to 9000...";
+      },
+      1750
+    );
 
-    setTimeout(() => {
-      portNodes[2].classList.remove("active");
-      portNodes[2].classList.add("connected");
-      portDemoStatus.textContent = "✓ Connected on irc.bdchat.com:9000 (#bangladesh joined)";
-      failoverRunning = false;
-      simulateFailoverBtn.disabled = false;
-    }, 2800);
+    trackTimer(
+      widgetTimers,
+      () => {
+        portNodes[2].classList.remove("active");
+        portNodes[2].classList.add("connected");
+        portDemoStatus.textContent = "✓ Connected on irc.bdchat.com:9000 (#bangladesh joined)";
+        failoverRunning = false;
+        simulateFailoverBtn.disabled = false;
+      },
+      2650
+    );
   });
 
   // ---------------------------------------------------------------------------
-  // 4. Interactive 3-Step Install Guide
+  // 5. Interactive @UDS_Radar Defense Demo
   // ---------------------------------------------------------------------------
-  const INSTALL_STEPS = [
-    {
-      title: "1. Download the Signed Release APK",
-      desc: `Tap the Download APK button on this page (or scan the QR code from your phone). The signed <code>ViLLaiN-Irc-release.apk</code> (~2.4 MB) saves directly to your Android Downloads folder.`,
-      mockup: () => `<div style="color:var(--crimson-hover);font-weight:700;margin-bottom:6px;">[Chrome / Files]</div>
-        <div>Downloading ViLLaiN-Irc-${escapeHtml(latestTag)}-release.apk</div>
-        <div style="color:var(--emerald);margin-top:4px;">✓ 2.41 MB &bull; Signed &amp; apksigner Verified</div>
-        <div style="color:var(--muted);margin-top:8px;">Tap the download notification to launch Android Package Installer.</div>`,
+  const triggerUdsBtn = document.getElementById("triggerUdsBtn");
+  const udsDemoBox = document.getElementById("udsDemoBox");
+  const udsStatusLabel = document.getElementById("udsStatusLabel");
+  const udsScoreValue = document.getElementById("udsScoreValue");
+  const udsThreatBar = document.getElementById("udsThreatBar");
+  const udsLogLine = document.getElementById("udsLogLine");
+  const udsActionNote = document.getElementById("udsActionNote");
+  let udsRunning = false;
+
+  triggerUdsBtn?.addEventListener("click", () => {
+    if (udsRunning || !udsDemoBox) return;
+    udsRunning = true;
+    triggerUdsBtn.disabled = true;
+    const attackerHex = randomHex8();
+    const attackerNick = pickRandom(VISITOR_CLONES);
+
+    // Step 1: Burst Detected
+    udsDemoBox.classList.remove("neutralized");
+    udsDemoBox.classList.add("alert");
+    if (udsStatusLabel) udsStatusLabel.textContent = "ALERT • Clone & Flood Burst";
+    if (udsScoreValue) udsScoreValue.textContent = "68 / 100";
+    if (udsThreatBar) udsThreatBar.style.width = "68%";
+    if (udsLogLine) udsLogLine.textContent = `[UDS] 4 rapid lines + clone token BDCHAT-${attackerHex}.IP (${attackerNick})`;
+    if (udsActionNote) udsActionNote.textContent = "Scoring threat vector...";
+
+    // Step 2: Threshold Breached -> +b & KICK
+    trackTimer(
+      widgetTimers,
+      () => {
+        if (udsStatusLabel) udsStatusLabel.textContent = "MITIGATING • Auto-Banning";
+        if (udsScoreValue) udsScoreValue.textContent = "94 / 100";
+        if (udsThreatBar) udsThreatBar.style.width = "94%";
+        if (udsLogLine) {
+          udsLogLine.textContent = `MODE #bangladesh +b *!*@BDCHAT-${attackerHex}.IP | KICK ${attackerNick}`;
+        }
+        if (udsActionNote) udsActionNote.textContent = "Timed ban issued (30m)";
+      },
+      900
+    );
+
+    // Step 3: Neutralized
+    trackTimer(
+      widgetTimers,
+      () => {
+        udsDemoBox.classList.remove("alert");
+        udsDemoBox.classList.add("neutralized");
+        if (udsStatusLabel) udsStatusLabel.textContent = "NEUTRALIZED • Timed Ban Active";
+        if (udsScoreValue) udsScoreValue.textContent = "08 / 100";
+        if (udsThreatBar) udsThreatBar.style.width = "8%";
+        if (udsLogLine) {
+          udsLogLine.textContent = `✓ Blocked *!*@BDCHAT-${attackerHex}.IP • Auto-unban scheduled in 30m`;
+        }
+        if (udsActionNote) udsActionNote.textContent = "Channel #bangladesh secured";
+        udsRunning = false;
+        triggerUdsBtn.disabled = false;
+      },
+      2050
+    );
+  });
+
+  // ---------------------------------------------------------------------------
+  // 6. Interactive mIRC Formatting & Surface Playground
+  // ---------------------------------------------------------------------------
+  const fmtPreviewStage = document.getElementById("fmtPreviewStage");
+  const fmtRawCode = document.getElementById("fmtRawCode");
+  const fmtRenderedLine = document.getElementById("fmtRenderedLine");
+  const fmtPresetBtns = Array.from(document.querySelectorAll(".fmt-presets .cmd-chip"));
+  const surfaceBtns = Array.from(document.querySelectorAll(".surface-btn"));
+
+  const FMT_PRESETS = {
+    op: {
+      raw: "^K04^B[@ViLLaiN]^B^K ^K00Welcome to ^U#bangladesh^U — BDCHAT Android ready.",
+      html: `<span class="log-ts">[${nowHHMM()}]</span><span class="mirc-crimson mirc-bold">[@ViLLaiN]</span> <span class="mirc-white">Welcome to <span class="mirc-underline">#bangladesh</span> — BDCHAT Android ready.</span>`,
     },
-    {
-      title: '2. Allow "Install Unknown Apps"',
-      desc: `Because ViLLaiN Irc is distributed directly via GitHub Releases, Android may prompt you once to allow your browser or Files app to install APKs. Toggle <strong>Allow from this source</strong> and tap <strong>Install</strong>.`,
-      mockup: () => `<div style="color:var(--amber);font-weight:700;margin-bottom:6px;">[Android Settings]</div>
+    welcome: {
+      raw: "^K03* 001 Connected^K to ^B^Uirc.bdchat.com:6667^U^B — Auto-joined ^K03#bangladesh^K",
+      html: `<span class="log-ts">[${nowHHMM()}]</span><span class="mirc-emerald">* 001 Connected</span> to <span class="mirc-bold mirc-underline mirc-white">irc.bdchat.com:6667</span> — Auto-joined <span class="mirc-emerald mirc-bold">#bangladesh</span>`,
+    },
+    alert: {
+      raw: "^K07^R[WATCHDOG]^R^K Port 6667 timeout → ^K03^BFailover 7000 OK^B^K (24ms)",
+      html: `<span class="log-ts">[${nowHHMM()}]</span><span class="mirc-reverse-amber">[WATCHDOG]</span> <span class="mirc-amber">Port 6667 timeout</span> → <span class="mirc-emerald mirc-bold">Failover 7000 OK</span> <span class="mirc-muted">(24ms)</span>`,
+    },
+    rainbow: {
+      raw: "^R^K04ViLLaiN^K^R ^K03mSL^K ^BEngine^B • ^K07^UActive^U^K • ^K04@UDS_Radar^K Armed",
+      html: `<span class="log-ts">[${nowHHMM()}]</span><span class="mirc-reverse-crimson">ViLLaiN</span> <span class="mirc-emerald mirc-bold">mSL</span> <span class="mirc-bold mirc-white">Engine</span> • <span class="mirc-amber mirc-underline">Active</span> • <span class="mirc-crimson mirc-bold">@UDS_Radar</span> <span class="mirc-muted">Armed</span>`,
+    },
+  };
+
+  function renderFmtPreset(key) {
+    const preset = FMT_PRESETS[key] || FMT_PRESETS.op;
+    fmtPresetBtns.forEach((btn) => btn.classList.toggle("active", btn.dataset.fmt === key));
+    if (fmtRawCode) fmtRawCode.textContent = preset.raw;
+    if (fmtRenderedLine) fmtRenderedLine.innerHTML = preset.html;
+  }
+
+  fmtPresetBtns.forEach((btn) => {
+    btn.addEventListener("click", () => renderFmtPreset(btn.dataset.fmt || "op"));
+  });
+
+  surfaceBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.surface === "slate" ? "slate" : "oled";
+      surfaceBtns.forEach((b) => {
+        const active = b.dataset.surface === mode;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-pressed", String(active));
+      });
+      if (fmtPreviewStage) {
+        fmtPreviewStage.classList.toggle("surface-oled", mode === "oled");
+        fmtPreviewStage.classList.toggle("surface-slate", mode === "slate");
+      }
+    });
+  });
+
+  renderFmtPreset("op");
+
+  // ---------------------------------------------------------------------------
+  // 7. Device-Aware Interactive 3-Step Install Guide
+  // ---------------------------------------------------------------------------
+  const DEVICE_GUIDES = {
+    stock: {
+      label: "Stock Android / Pixel",
+      step2Desc:
+        'Open <strong>Settings → Apps → Special app access → Install unknown apps</strong>, select <strong>Chrome</strong> (or <strong>Files</strong>), toggle <strong>Allow from this source</strong>, then tap <strong>Install</strong>.',
+      step2Mockup: () => `<div style="color:var(--amber);font-weight:700;margin-bottom:6px;">[Stock Android / Pixel]</div>
+        <div>Settings &rarr; Apps &rarr; Special app access</div>
         <div>Install unknown apps &rarr; Chrome</div>
         <div style="color:var(--emerald);margin-top:6px;">[●] Allow from this source</div>
-        <div style="color:var(--muted);margin-top:8px;">One-time Android security check. Future in-app updates work automatically.</div>`,
+        <div style="color:var(--muted);margin-top:8px;">One-time check (Android 9–17). Future in-app updates work automatically.</div>`,
     },
-    {
-      title: "3. Open ViLLaiN Irc & Tap Connect",
-      desc: `Launch <strong>ViLLaiN Irc</strong> — <strong>BDCHAT</strong> (<code>irc.bdchat.com:6667</code>) with automatic <code>7000/9000</code> fallback and <code>#bangladesh</code> auto-join is pre-configured. Tap <strong>Connect</strong> and start chatting!`,
-      mockup: () => `<div style="color:var(--crimson-hover);font-weight:700;margin-bottom:6px;">[ViLLaiN Irc]</div>
-        <div>Server: BDCHAT (6667 &rarr; 7000 &rarr; 9000)</div>
-        <div>Identity: Vill_User / Vill_user2</div>
-        <div style="color:var(--emerald);margin-top:6px;">✓ Auto-joined #bangladesh</div>`,
+    oneplus: {
+      label: "OnePlus (OxygenOS)",
+      step2Desc:
+        'Open <strong>Settings → Apps → Special app access → Install unknown apps</strong> (or tap <strong>Settings</strong> on the browser prompt), choose <strong>Chrome / My Files</strong>, and enable <strong>Allow from this source</strong>.',
+      step2Mockup: () => `<div style="color:var(--amber);font-weight:700;margin-bottom:6px;">[OnePlus • OxygenOS]</div>
+        <div>Settings &rarr; Apps &rarr; Special app access</div>
+        <div>Install unknown apps &rarr; Chrome / My Files</div>
+        <div style="color:var(--emerald);margin-top:6px;">[●] Allow from this source</div>
+        <div style="color:var(--muted);margin-top:8px;">Tip: Keep ViLLaiN Irc unrestricted in Battery Optimization for 24/7 IRC.</div>`,
     },
-  ];
+    samsung: {
+      label: "Samsung (One UI)",
+      step2Desc:
+        'Open <strong>Settings → Apps → ⋮ (Top-Right) → Special access → Install unknown apps</strong>, enable <strong>Samsung Internet / Chrome / My Files</strong>, and tap <strong>Install</strong>. (If Auto Blocker is enabled, allow signed APK install.)',
+      step2Mockup: () => `<div style="color:var(--amber);font-weight:700;margin-bottom:6px;">[Samsung • One UI]</div>
+        <div>Settings &rarr; Apps &rarr; ⋮ &rarr; Special access</div>
+        <div>Install unknown apps &rarr; My Files / Chrome</div>
+        <div style="color:var(--emerald);margin-top:6px;">[●] Allowed</div>
+        <div style="color:var(--muted);margin-top:8px;">Note: Turn off Auto Blocker temporarily if One UI blocks sideloaded APKs.</div>`,
+    },
+  };
 
   let currentStep = 0;
+  let currentDevice = "stock";
   const stepTabs = Array.from(document.querySelectorAll(".step-tab"));
+  const deviceTabs = Array.from(document.querySelectorAll(".device-tab"));
   const stepTitle = document.getElementById("stepTitle");
   const stepDesc = document.getElementById("stepDesc");
   const stepMockup = document.getElementById("stepMockup");
   const prevStepBtn = document.getElementById("prevStepBtn");
   const nextStepBtn = document.getElementById("nextStepBtn");
 
+  function getInstallSteps() {
+    const dev = DEVICE_GUIDES[currentDevice] || DEVICE_GUIDES.stock;
+    return [
+      {
+        title: "1. Download the Signed Release APK",
+        desc: `Tap the Download APK button on this page (or scan the QR code from your phone). The signed <code>ViLLaiN-Irc-${escapeHtml(latestTag)}-release.apk</code> (${escapeHtml(latestSizeMb)}) saves directly to your Android Downloads folder.`,
+        mockup: () => `<div style="color:var(--crimson-hover);font-weight:700;margin-bottom:6px;">[Chrome / Files • ${escapeHtml(dev.label)}]</div>
+          <div>Downloading ViLLaiN-Irc-${escapeHtml(latestTag)}-release.apk</div>
+          <div style="color:var(--emerald);margin-top:4px;">✓ ${escapeHtml(latestSizeMb)} &bull; Signed &amp; apksigner Verified</div>
+          <div style="color:var(--muted);margin-top:8px;">Tap the download notification to launch Android Package Installer.</div>`,
+      },
+      {
+        title: `2. Allow "Install Unknown Apps" (${dev.label})`,
+        desc: dev.step2Desc,
+        mockup: dev.step2Mockup,
+      },
+      {
+        title: "3. Open ViLLaiN Irc & Tap Connect",
+        desc: `Launch <strong>ViLLaiN Irc</strong> — <strong>BDCHAT</strong> (<code>irc.bdchat.com:6667</code>) with automatic <code>7000/9000</code> fallback and <code>#bangladesh</code> auto-join is pre-configured. Tap <strong>Connect</strong> and start chatting!`,
+        mockup: () => `<div style="color:var(--crimson-hover);font-weight:700;margin-bottom:6px;">[ViLLaiN Irc]</div>
+          <div>Server: BDCHAT (6667 &rarr; 7000 &rarr; 9000)</div>
+          <div>Identity: Vill_User / Vill_user2</div>
+          <div style="color:var(--emerald);margin-top:6px;">✓ Auto-joined #bangladesh</div>`,
+      },
+    ];
+  }
+
   function renderInstallStep(idx) {
-    currentStep = (idx + INSTALL_STEPS.length) % INSTALL_STEPS.length;
-    const data = INSTALL_STEPS[currentStep];
+    const steps = getInstallSteps();
+    currentStep = (idx + steps.length) % steps.length;
+    const data = steps[currentStep];
     stepTabs.forEach((tab, i) => {
       const active = i === currentStep;
       tab.classList.toggle("active", active);
@@ -415,11 +1193,23 @@
   stepTabs.forEach((tab) => {
     tab.addEventListener("click", () => renderInstallStep(Number(tab.dataset.step)));
   });
+  deviceTabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      currentDevice = tab.dataset.device || "stock";
+      deviceTabs.forEach((t) => {
+        const active = t.dataset.device === currentDevice;
+        t.classList.toggle("active", active);
+        t.setAttribute("aria-selected", String(active));
+      });
+      renderInstallStep(currentStep);
+    });
+  });
   prevStepBtn?.addEventListener("click", () => renderInstallStep(currentStep - 1));
   nextStepBtn?.addEventListener("click", () => renderInstallStep(currentStep + 1));
+  renderInstallStep(0);
 
   // ---------------------------------------------------------------------------
-  // 5. QR Code Modal
+  // 8. QR Code Modal
   // ---------------------------------------------------------------------------
   const qrModal = document.getElementById("qrModal");
   const openQrBtn = document.getElementById("openQrBtn");
@@ -429,18 +1219,61 @@
   const qrDirectBtn = document.getElementById("qrDirectBtn");
   const copyQrLinkBtn = document.getElementById("copyQrLinkBtn");
 
+  let qrFallbackEl = null;
+  function ensureQrFallbackEl() {
+    if (qrFallbackEl || !qrImage?.parentElement) return qrFallbackEl;
+    const el = document.createElement("div");
+    el.className = "qr-fallback";
+    el.style.cssText =
+      "display:none;width:200px;height:200px;align-items:center;justify-content:center;text-align:center;padding:16px;font-size:0.82rem;color:#333;font-weight:600;";
+    el.textContent = "QR preview unavailable. Use Copy APK Link or Open Link below.";
+    qrImage.parentElement.appendChild(el);
+    qrFallbackEl = el;
+    return el;
+  }
+
+  function showQrFallback() {
+    if (qrImage) qrImage.style.display = "none";
+    const fb = ensureQrFallbackEl();
+    if (fb) fb.style.display = "flex";
+  }
+
+  if (qrImage) {
+    qrImage.onerror = showQrFallback;
+    qrImage.onload = () => {
+      qrImage.style.display = "";
+      if (qrFallbackEl) qrFallbackEl.style.display = "none";
+    };
+  }
+
   function updateQrModal(url) {
-    const target = url || RELEASES_PAGE;
+    const target = safeHttpsUrl(url, RELEASES_PAGE);
     if (qrImage) {
-      qrImage.src = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&qzone=2&ecc=M&data=${encodeURIComponent(target)}`;
+      const qrSrc = safeHttpsUrl(
+        `https://api.qrserver.com/v1/create-qr-code/?size=280x280&qzone=2&ecc=M&data=${encodeURIComponent(target)}`,
+        ""
+      );
+      if (qrSrc) {
+        qrImage.style.display = "";
+        if (qrFallbackEl) qrFallbackEl.style.display = "none";
+        qrImage.src = qrSrc;
+      } else {
+        showQrFallback();
+      }
     }
     if (qrUrlLabel) qrUrlLabel.textContent = target;
     if (qrDirectBtn) qrDirectBtn.href = target;
   }
 
   function setQrOpen(open) {
-    qrModal?.classList.toggle("open", open);
-    if (open) updateQrModal(latestApkUrl);
+    if (!qrModal) return;
+    qrModal.classList.toggle("open", open);
+    if (open) {
+      updateQrModal(latestApkUrl);
+      closeQrBtn?.focus();
+    } else {
+      openQrBtn?.focus();
+    }
   }
 
   openQrBtn?.addEventListener("click", () => setQrOpen(true));
@@ -449,21 +1282,25 @@
     if (e.target === qrModal) setQrOpen(false);
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") setQrOpen(false);
+    if (e.key === "Escape" && qrModal?.classList.contains("open")) setQrOpen(false);
   });
 
+  let qrCopyResetTimer = null;
   copyQrLinkBtn?.addEventListener("click", async () => {
+    clearTimeout(qrCopyResetTimer);
     try {
       await navigator.clipboard.writeText(latestApkUrl);
       copyQrLinkBtn.textContent = "Copied!";
-      setTimeout(() => { copyQrLinkBtn.textContent = "Copy APK Link"; }, 1800);
     } catch {
       copyQrLinkBtn.textContent = "Copy Failed";
     }
+    qrCopyResetTimer = setTimeout(() => {
+      copyQrLinkBtn.textContent = "Copy APK Link";
+    }, 1800);
   });
 
   // ---------------------------------------------------------------------------
-  // 6. Markdown-to-Safe-HTML Renderer & Cumulative GitHub Releases Fetcher
+  // 9. Markdown-to-Safe-HTML Renderer & Cumulative GitHub Releases Fetcher
   // ---------------------------------------------------------------------------
   function renderReleaseMarkdown(md) {
     if (!md || !md.trim()) return "<p>No release notes provided.</p>";
@@ -479,17 +1316,29 @@
     for (const raw of lines) {
       const line = raw.trim();
       if (!line || line === "---") {
-        if (inList) { html += "</ul>"; inList = false; }
+        if (inList) {
+          html += "</ul>";
+          inList = false;
+        }
         continue;
       }
       if (line.startsWith("### ") || line.startsWith("## ")) {
-        if (inList) { html += "</ul>"; inList = false; }
+        if (inList) {
+          html += "</ul>";
+          inList = false;
+        }
         html += `<h4>${inlineFmt(line.replace(/^#{2,3}\s+/, ""))}</h4>`;
       } else if (line.startsWith("- ") || line.startsWith("* ")) {
-        if (!inList) { html += "<ul>"; inList = true; }
+        if (!inList) {
+          html += "<ul>";
+          inList = true;
+        }
         html += `<li>${inlineFmt(line.slice(2))}</li>`;
       } else {
-        if (inList) { html += "</ul>"; inList = false; }
+        if (inList) {
+          html += "</ul>";
+          inList = false;
+        }
         html += `<p>${inlineFmt(line)}</p>`;
       }
     }
@@ -520,9 +1369,10 @@
     const latest = releases[0];
     const latestApk = findApkAsset(latest);
     latestTag = latest.tag_name || "v1.0.5";
-    latestApkUrl = latestApk?.browser_download_url || latest.html_url || RELEASES_PAGE;
+    const safeLatestAssetUrl = safeHttpsUrl(latestApk?.browser_download_url, "");
+    const safeLatestPageUrl = safeHttpsUrl(latest.html_url, RELEASES_PAGE);
+    latestApkUrl = safeLatestAssetUrl || safeLatestPageUrl;
 
-    // Sum every .apk asset's download_count across ALL releases
     let totalDownloads = 0;
     for (const rel of releases) {
       const assets = Array.isArray(rel.assets) ? rel.assets : [];
@@ -537,13 +1387,14 @@
       .filter((a) => a.name && a.name.toLowerCase().endsWith(".apk"))
       .reduce((sum, a) => sum + (Number(a.download_count) || 0), 0);
 
-    const sizeMb = latestApk?.size ? `${(latestApk.size / (1024 * 1024)).toFixed(2)} MB` : "2.41 MB";
+    latestSizeMb = latestApk?.size ? `${(latestApk.size / (1024 * 1024)).toFixed(2)} MB` : "2.41 MB";
+    latestTotalDownloads = totalDownloads;
+    hasLiveTotalCount = true;
 
     const navPill = document.getElementById("navVersionPill");
     const navBtn = document.getElementById("navDownloadBtn");
     const heroBtn = document.getElementById("heroDownloadBtn");
     const heroLabel = document.getElementById("heroDownloadLabel");
-    const statTotal = document.getElementById("statTotalDownloads");
     const statVersion = document.getElementById("statVersion");
     const statSize = document.getElementById("statSize");
     const statLatest = document.getElementById("statLatestDownloads");
@@ -551,41 +1402,60 @@
     const bannerTitle = document.getElementById("bannerReleaseTitle");
     const bannerSub = document.getElementById("bannerReleaseSub");
     const bannerBtn = document.getElementById("bannerDownloadBtn");
+    const footerBtn = document.getElementById("footerDownloadBtn");
+    const mobileStickyBtn = document.getElementById("mobileStickyDownloadBtn");
+    const mobileStickyMeta = document.getElementById("mobileStickyMeta");
 
     if (navPill) navPill.textContent = latestTag;
-    if (statTotal) statTotal.textContent = totalDownloads.toLocaleString();
+    if (statTotalEl) {
+      statTotalEl.dataset.countTarget = String(totalDownloads);
+      if (statsRevealed) {
+        animateTotalDownloads(totalDownloads);
+      } else {
+        statTotalEl.textContent = totalDownloads.toLocaleString();
+      }
+    }
     if (statVersion) statVersion.textContent = latestTag;
-    if (statSize) statSize.textContent = sizeMb;
+    if (statSize) statSize.textContent = latestSizeMb;
     if (statLatest) statLatest.textContent = `${latestDownloads.toLocaleString()} DLs`;
     if (changelogTotal) changelogTotal.textContent = `Total Downloads: ${totalDownloads.toLocaleString()}`;
     if (heroLabel) heroLabel.textContent = `Download APK (${latestTag})`;
+    if (mobileStickyMeta) mobileStickyMeta.textContent = `${latestTag} • ${latestSizeMb} • Signed APK`;
 
-    [navBtn, heroBtn, bannerBtn].forEach((el) => {
+    [navBtn, heroBtn, bannerBtn, footerBtn, mobileStickyBtn].forEach((el) => {
       if (!el) return;
       el.href = latestApkUrl;
-      if (latestApk?.name) el.setAttribute("download", latestApk.name);
+      if (latestApk?.name && safeLatestAssetUrl) {
+        el.setAttribute("download", latestApk.name);
+      } else {
+        el.removeAttribute("download");
+      }
     });
 
     if (bannerTitle) bannerTitle.textContent = latest.name || `ViLLaiN Irc ${latestTag}`;
     if (bannerSub) {
       const dateStr = formatDate(latest.published_at);
-      bannerSub.textContent = `${sizeMb} • ${latestDownloads.toLocaleString()} downloads • Released ${dateStr || "Recently"} • Signed & Verified`;
+      bannerSub.textContent = `${latestSizeMb} • ${latestDownloads.toLocaleString()} downloads • Released ${dateStr || "Recently"} • Signed & Verified`;
     }
 
     renderInstallStep(currentStep);
 
-    // Render Expandable Accordion
+    // Render Expandable Accordion (batched with DocumentFragment)
     const accordion = document.getElementById("releasesAccordion");
     if (!accordion) return;
     accordion.innerHTML = "";
+    const fragment = document.createDocumentFragment();
 
     releases.forEach((rel, index) => {
       const apk = findApkAsset(rel);
+      const safeApkUrl = safeHttpsUrl(apk?.browser_download_url, "");
+      const safeReleaseUrl = safeHttpsUrl(rel.html_url, RELEASES_PAGE);
       const dateStr = formatDate(rel.published_at);
       const sizeStr = apk?.size ? `${(apk.size / (1024 * 1024)).toFixed(2)} MB` : "";
       const dlStr = typeof apk?.download_count === "number" ? `${apk.download_count.toLocaleString()} DLs` : "";
       const item = document.createElement("div");
-      item.className = index === 0 ? "acc-item open" : "acc-item";
+      item.className = index === 0 ? "acc-item open reveal" : "acc-item reveal";
+      item.dataset.revealIndex = String(Math.min(index + 1, 6));
 
       item.innerHTML = `
         <button type="button" class="acc-header" aria-expanded="${index === 0}">
@@ -600,11 +1470,11 @@
           ${renderReleaseMarkdown(rel.body)}
           <div class="acc-footer">
             ${
-              apk?.browser_download_url
-                ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(apk.browser_download_url)}" download="${escapeHtml(apk.name)}">Download ${escapeHtml(apk.name)}</a>`
+              safeApkUrl && apk?.name
+                ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(safeApkUrl)}" download="${escapeHtml(apk.name)}">Download ${escapeHtml(apk.name)}</a>`
                 : ""
             }
-            <a class="btn btn-secondary btn-sm" href="${escapeHtml(rel.html_url || RELEASES_PAGE)}" target="_blank" rel="noopener noreferrer">View on GitHub</a>
+            <a class="btn btn-secondary btn-sm" href="${escapeHtml(safeReleaseUrl)}" target="_blank" rel="noopener noreferrer">View on GitHub</a>
           </div>
         </div>
       `;
@@ -615,8 +1485,11 @@
         headerBtn.setAttribute("aria-expanded", String(isOpen));
       });
 
-      accordion.appendChild(item);
+      fragment.appendChild(item);
     });
+
+    accordion.appendChild(fragment);
+    registerReveals(accordion);
   }
 
   async function loadReleases() {
@@ -636,6 +1509,14 @@
       applyReleases(FALLBACK_RELEASES);
     }
   }
+
+  window.addEventListener("pagehide", () => {
+    clearTimerRegistry(simTimers);
+    clearTimerRegistry(widgetTimers);
+    clearTimeout(serverCopyResetTimer);
+    clearTimeout(qrCopyResetTimer);
+    if (countUpRaf) cancelAnimationFrame(countUpRaf);
+  });
 
   loadReleases();
 })();

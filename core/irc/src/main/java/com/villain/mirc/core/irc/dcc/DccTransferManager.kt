@@ -13,23 +13,28 @@ import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -72,13 +77,51 @@ data class DccTransferItem(
 
 /**
  * Manages outbound DCC GET downloads and Passive/Reverse DCC SEND uploads (CGNAT-safe),
- * enforcing [DccExtensionBlocklist] on all incoming offers.
+ * enforcing [DccExtensionBlocklist], SSRF private/loopback/link-local IP blocking,
+ * unknown-size byte caps, and per-operation I/O idle timeouts.
  */
 @Singleton
-class DccTransferManager @Inject constructor(
+class DccTransferManager private constructor(
     private val eventBus: IrcEventBus,
     private val connectionManager: IrcConnectionManager,
+    private val sharedSelectorManager: SelectorManager?,
+    private val allowPrivateAddresses: Boolean,
+    @Volatile var maxUnknownSizeBytes: Long,
+    @Volatile var ioIdleTimeout: Duration,
 ) {
+    @Inject
+    constructor(
+        eventBus: IrcEventBus,
+        connectionManager: IrcConnectionManager,
+        selectorManager: SelectorManager,
+    ) : this(
+        eventBus = eventBus,
+        connectionManager = connectionManager,
+        sharedSelectorManager = selectorManager,
+        allowPrivateAddresses = false,
+        maxUnknownSizeBytes = DEFAULT_MAX_UNKNOWN_SIZE_BYTES,
+        ioIdleTimeout = DEFAULT_IO_IDLE_TIMEOUT,
+    )
+
+    /**
+     * Convenience constructor for JVM/instrumented tests without Hilt. Defaults to strict SSRF
+     * private-IP blocking unless [allowPrivateAddresses] is explicitly enabled for loopback socket tests.
+     */
+    constructor(
+        eventBus: IrcEventBus,
+        connectionManager: IrcConnectionManager,
+        allowPrivateAddresses: Boolean = false,
+        maxUnknownSizeBytes: Long = DEFAULT_MAX_UNKNOWN_SIZE_BYTES,
+        ioIdleTimeout: Duration = DEFAULT_IO_IDLE_TIMEOUT,
+    ) : this(
+        eventBus = eventBus,
+        connectionManager = connectionManager,
+        sharedSelectorManager = null,
+        allowPrivateAddresses = allowPrivateAddresses,
+        maxUnknownSizeBytes = maxUnknownSizeBytes,
+        ioIdleTimeout = ioIdleTimeout,
+    )
+
     private data class PendingPassiveUpload(
         val transferId: Long,
         val serverId: Long,
@@ -177,32 +220,52 @@ class DccTransferManager @Inject constructor(
         transferId: Long,
         outputStreamFactory: (fileName: String) -> OutputStream?,
     ) {
-        val item = _transfers.value.firstOrNull { it.id == transferId } ?: return
-        if (item.status != DccTransferStatus.OFFERED) return
-        if (DccExtensionBlocklist.isBlocked(item.fileName)) {
-            updateItem(transferId) {
-                it.copy(
-                    status = DccTransferStatus.BLOCKED_EXTENSION,
-                    errorMessage = "Blocked dangerous file extension (${item.fileName})",
-                )
+        var claimedItem: DccTransferItem? = null
+        _transfers.update { list ->
+            claimedItem = null
+            list.map { candidate ->
+                if (candidate.id != transferId || candidate.status != DccTransferStatus.OFFERED) {
+                    candidate
+                } else when {
+                    DccExtensionBlocklist.isBlocked(candidate.fileName) -> candidate.copy(
+                        status = DccTransferStatus.BLOCKED_EXTENSION,
+                        errorMessage = "Blocked dangerous file extension (${candidate.fileName})",
+                    )
+                    candidate.port !in 1..65535 || candidate.ipAddress.isBlank() || candidate.ipAddress == "0.0.0.0" -> candidate.copy(
+                        status = DccTransferStatus.FAILED,
+                        errorMessage = "Passive incoming download requires reachable port",
+                    )
+                    !allowPrivateAddresses && isBlockedPeerAddress(candidate.ipAddress) -> candidate.copy(
+                        status = DccTransferStatus.FAILED,
+                        errorMessage = "Blocked non-public DCC peer address (${candidate.ipAddress})",
+                    )
+                    else -> {
+                        val transferring = candidate.copy(
+                            status = DccTransferStatus.TRANSFERRING,
+                            errorMessage = null,
+                        )
+                        claimedItem = transferring
+                        transferring
+                    }
+                }
             }
-            return
         }
-        if (item.port !in 1..65535 || item.ipAddress.isBlank() || item.ipAddress == "0.0.0.0") {
-            updateItem(transferId) {
-                it.copy(status = DccTransferStatus.FAILED, errorMessage = "Passive incoming download requires reachable port")
-            }
-            return
-        }
+        val item = claimedItem ?: return
 
-        val job = scope.launch(ioDispatcher) {
-            updateItem(transferId) { it.copy(status = DccTransferStatus.TRANSFERRING, errorMessage = null) }
+        lateinit var job: Job
+        job = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
             var outStream: OutputStream? = null
             try {
+                if (_transfers.value.firstOrNull { it.id == transferId }?.status != DccTransferStatus.TRANSFERRING) {
+                    return@launch
+                }
                 outStream = outputStreamFactory(item.fileName)
                     ?: error("Failed to open MediaStore output stream")
 
-                SelectorManager(ioDispatcher).use { selector ->
+                val unknownCap = maxUnknownSizeBytes.coerceAtLeast(1L)
+                val idleTimeout = ioIdleTimeout
+
+                withSelector { selector ->
                     val socket = withTimeout(CONNECT_TIMEOUT) {
                         aSocket(selector).tcp().connect(item.ipAddress, item.port)
                     }
@@ -214,12 +277,28 @@ class DccTransferManager @Inject constructor(
 
                         outStream.use { os ->
                             while (total < item.fileSize || item.fileSize == 0L) {
-                                val read = readCh.readAvailable(buf, 0, buf.size)
+                                val maxToRead = if (item.fileSize > 0L) {
+                                    minOf(buf.size.toLong(), item.fileSize - total).toInt()
+                                } else {
+                                    buf.size
+                                }
+                                if (maxToRead <= 0) break
+
+                                val read = withTimeout(idleTimeout) {
+                                    readCh.readAvailable(buf, 0, maxToRead)
+                                }
                                 if (read <= 0) break
+                                if (item.fileSize == 0L && total + read > unknownCap) {
+                                    throw IOException(
+                                        "Transfer exceeded maximum unknown-size limit ($unknownCap bytes)"
+                                    )
+                                }
                                 os.write(buf, 0, read)
                                 total += read
                                 val ack = ByteBuffer.allocate(4).putInt((total and 0xFFFFFFFFL).toInt()).array()
-                                writeCh.writeFully(ack, 0, 4)
+                                withTimeout(idleTimeout) {
+                                    writeCh.writeFully(ack, 0, 4)
+                                }
                                 updateItem(transferId) { it.copy(bytesTransferred = total) }
                             }
                             if (item.fileSize > 0L && total < item.fileSize) {
@@ -231,6 +310,11 @@ class DccTransferManager @Inject constructor(
                     }
                 }
                 updateItem(transferId) { it.copy(status = DccTransferStatus.COMPLETED) }
+            } catch (_: TimeoutCancellationException) {
+                runCatching { (outStream as? CommitableDccStream)?.abort() }
+                updateItem(transferId) {
+                    it.copy(status = DccTransferStatus.FAILED, errorMessage = "DCC download timed out")
+                }
             } catch (e: CancellationException) {
                 runCatching { (outStream as? CommitableDccStream)?.abort() }
                 throw e
@@ -240,10 +324,14 @@ class DccTransferManager @Inject constructor(
                     it.copy(status = DccTransferStatus.FAILED, errorMessage = e.message ?: "Download failed")
                 }
             } finally {
-                activeJobs.remove(transferId)
+                activeJobs.remove(transferId, job)
             }
         }
-        activeJobs[transferId] = job
+        if (activeJobs.putIfAbsent(transferId, job) != null) {
+            job.cancel()
+            return
+        }
+        job.start()
     }
 
     /**
@@ -298,17 +386,33 @@ class DccTransferManager @Inject constructor(
             }
             return
         }
-        val job = scope.launch(ioDispatcher) {
+        if (!allowPrivateAddresses && isBlockedPeerAddress(peerIp)) {
             updateItem(transferId) {
-                it.copy(status = DccTransferStatus.TRANSFERRING, ipAddress = peerIp, port = peerPort, errorMessage = null)
+                it.copy(
+                    status = DccTransferStatus.FAILED,
+                    ipAddress = peerIp,
+                    port = peerPort,
+                    errorMessage = "Blocked non-public DCC peer address ($peerIp)",
+                )
             }
+            return
+        }
+
+        updateItem(transferId) {
+            it.copy(status = DccTransferStatus.TRANSFERRING, ipAddress = peerIp, port = peerPort, errorMessage = null)
+        }
+        lateinit var job: Job
+        job = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
             try {
                 val inStream = inputStreamProvider() ?: error("Unable to open source file")
-                SelectorManager(ioDispatcher).use { selector ->
+                val idleTimeout = ioIdleTimeout
+
+                withSelector { selector ->
                     val socket = withTimeout(CONNECT_TIMEOUT) {
                         aSocket(selector).tcp().connect(peerIp, peerPort)
                     }
                     socket.use { s ->
+                        val readCh = s.openReadChannel()
                         val writeCh = s.openWriteChannel(autoFlush = true)
                         val buf = ByteArray(16_384)
                         var total = 0L
@@ -316,15 +420,44 @@ class DccTransferManager @Inject constructor(
                             while (true) {
                                 val read = input.read(buf)
                                 if (read <= 0) break
-                                writeCh.writeFully(buf, 0, read)
+                                withTimeout(idleTimeout) {
+                                    writeCh.writeFully(buf, 0, read)
+                                }
                                 total += read
                                 updateItem(transferId) { it.copy(bytesTransferred = total) }
                             }
                         }
-                        writeCh.flush()
+                        withTimeout(idleTimeout) {
+                            writeCh.flush()
+                        }
+                        if (total > 0L) {
+                            val expectedAck = (total and 0xFFFFFFFFL).toInt()
+                            withTimeoutOrNull(ACK_DRAIN_TIMEOUT) {
+                                runCatching {
+                                    val ackBuf = ByteArray(4)
+                                    var ackPos = 0
+                                    while (true) {
+                                        val read = readCh.readAvailable(ackBuf, ackPos, 4 - ackPos)
+                                        if (read <= 0) break
+                                        ackPos += read
+                                        if (ackPos == 4) {
+                                            val acked = ByteBuffer.wrap(ackBuf).int
+                                            ackPos = 0
+                                            if (acked == expectedAck) break
+                                        }
+                                    }
+                                }.onFailure { err ->
+                                    if (err is CancellationException) throw err
+                                }
+                            }
+                        }
                     }
                 }
                 updateItem(transferId) { it.copy(status = DccTransferStatus.COMPLETED) }
+            } catch (_: TimeoutCancellationException) {
+                updateItem(transferId) {
+                    it.copy(status = DccTransferStatus.FAILED, errorMessage = "DCC upload timed out")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -332,10 +465,23 @@ class DccTransferManager @Inject constructor(
                     it.copy(status = DccTransferStatus.FAILED, errorMessage = e.message ?: "Upload failed")
                 }
             } finally {
-                activeJobs.remove(transferId)
+                activeJobs.remove(transferId, job)
             }
         }
-        activeJobs[transferId] = job
+        if (activeJobs.putIfAbsent(transferId, job) != null) {
+            job.cancel()
+            return
+        }
+        job.start()
+    }
+
+    private inline fun withSelector(block: (SelectorManager) -> Unit) {
+        val external = sharedSelectorManager
+        if (external != null) {
+            block(external)
+        } else {
+            SelectorManager(ioDispatcher).use { local -> block(local) }
+        }
     }
 
     private fun generatePassiveToken(): String {
@@ -351,5 +497,86 @@ class DccTransferManager @Inject constructor(
 
     companion object {
         private val CONNECT_TIMEOUT = 15.seconds
+        private val ACK_DRAIN_TIMEOUT = 2.seconds
+        val DEFAULT_IO_IDLE_TIMEOUT: Duration = 30.seconds
+        const val DEFAULT_MAX_UNKNOWN_SIZE_BYTES: Long = 100L * 1024L * 1024L
+
+        /**
+         * Returns `true` if [host] is invalid or resolves to a loopback (`127.0.0.0/8`, `::1`),
+         * RFC1918 private (`10/8`, `172.16/12`, `192.168/16`), link-local (`169.254/16`, `fe80::/10`),
+         * unspecified (`0.0.0.0/8`, `::`), unique-local IPv6 (`fc00::/7`), multicast, or
+         * IPv4-mapped IPv6 equivalent address (SSRF protection).
+         */
+        fun isBlockedPeerAddress(host: String): Boolean {
+            val cleaned = host.trim()
+                .removePrefix("[")
+                .removeSuffix("]")
+                .substringBefore('%')
+            if (cleaned.isEmpty()) return true
+            val addresses = runCatching { InetAddress.getAllByName(cleaned) }.getOrNull()
+                ?: return true
+            if (addresses.isEmpty()) return true
+            return addresses.any { isDisallowedInetAddress(it) }
+        }
+
+        private fun isDisallowedInetAddress(addr: InetAddress): Boolean {
+            if (addr.isLoopbackAddress ||
+                addr.isSiteLocalAddress ||
+                addr.isLinkLocalAddress ||
+                addr.isAnyLocalAddress ||
+                addr.isMulticastAddress
+            ) {
+                return true
+            }
+            val bytes = addr.address
+            return when (bytes.size) {
+                4 -> isDisallowedIpv4Bytes(bytes, 0)
+                16 -> isDisallowedIpv6Bytes(bytes)
+                else -> true
+            }
+        }
+
+        private fun isDisallowedIpv4Bytes(bytes: ByteArray, offset: Int): Boolean {
+            val b0 = bytes[offset].toInt() and 0xFF
+            val b1 = bytes[offset + 1].toInt() and 0xFF
+            return when {
+                b0 == 0 -> true                                // 0.0.0.0/8 (unspecified / this network)
+                b0 == 10 -> true                               // 10.0.0.0/8 (RFC1918)
+                b0 == 127 -> true                              // 127.0.0.0/8 (loopback)
+                b0 == 169 && b1 == 254 -> true                 // 169.254.0.0/16 (link-local)
+                b0 == 172 && b1 in 16..31 -> true              // 172.16.0.0/12 (RFC1918)
+                b0 == 192 && b1 == 168 -> true                 // 192.168.0.0/16 (RFC1918)
+                b0 in 224..255 -> true                         // multicast / reserved
+                else -> false
+            }
+        }
+
+        private fun isDisallowedIpv6Bytes(bytes: ByteArray): Boolean {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+
+            // Check :: (unspecified) and ::1 (loopback)
+            val prefixAllZero = (0..14).all { bytes[it].toInt() == 0 }
+            if (prefixAllZero && (bytes[15].toInt() == 0 || bytes[15].toInt() == 1)) return true
+
+            // fe80::/10 link-local
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+
+            // fc00::/7 unique local addresses (RFC4193)
+            if ((b0 and 0xFE) == 0xFC) return true
+
+            // ff00::/8 multicast
+            if (b0 == 0xFF) return true
+
+            // IPv4-mapped IPv6 ::ffff:a.b.c.d
+            val isIpv4Mapped = (0..9).all { bytes[it].toInt() == 0 } &&
+                (bytes[10].toInt() and 0xFF) == 0xFF &&
+                (bytes[11].toInt() and 0xFF) == 0xFF
+            if (isIpv4Mapped) {
+                return isDisallowedIpv4Bytes(bytes, 12)
+            }
+
+            return false
+        }
     }
 }

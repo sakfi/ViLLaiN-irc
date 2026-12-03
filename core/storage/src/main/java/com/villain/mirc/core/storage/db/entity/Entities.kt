@@ -2,9 +2,11 @@ package com.villain.mirc.core.storage.db.entity
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.Fts4
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.villain.mirc.core.storage.db.MircControlCodeStripper
 
 @Entity(tableName = "servers")
 data class ServerEntity(
@@ -41,6 +43,14 @@ data class ServerEntity(
 
 @Entity(
     tableName = "channels",
+    foreignKeys = [
+        ForeignKey(
+            entity = ServerEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["serverId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
     indices = [Index(value = ["serverId", "name"], unique = true)],
 )
 data class ChannelEntity(
@@ -55,7 +65,18 @@ data class ChannelEntity(
 
 @Entity(
     tableName = "chat_messages",
-    indices = [Index(value = ["serverId", "bufferName", "timestampMillis"])],
+    foreignKeys = [
+        ForeignKey(
+            entity = ServerEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["serverId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["serverId", "bufferName", "timestampMillis"]),
+        Index(value = ["timestampMillis"]),
+    ],
 )
 data class ChatMessageEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -64,6 +85,8 @@ data class ChatMessageEntity(
     val senderNick: String,
     val senderHost: String = "",
     val content: String,
+    @ColumnInfo(defaultValue = "")
+    val plainContent: String = MircControlCodeStripper.strip(content),
     val messageType: String = "PRIVMSG",
     val timestampMillis: Long,
 )
@@ -73,7 +96,7 @@ data class ChatMessageEntity(
 data class ChatMessageFtsEntity(
     @ColumnInfo(name = "bufferName") val bufferName: String,
     @ColumnInfo(name = "senderNick") val senderNick: String,
-    @ColumnInfo(name = "content") val content: String,
+    @ColumnInfo(name = "plainContent") val plainContent: String,
 )
 
 @Entity(
@@ -138,7 +161,10 @@ data class KickMessageEntity(
 
 @Entity(
     tableName = "ban_logs",
-    indices = [Index(value = ["channel", "bannedAtMillis"])],
+    indices = [
+        Index(value = ["channel", "bannedAtMillis"]),
+        Index(value = ["bannedAtMillis"]),
+    ],
 )
 data class BanLogEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -151,7 +177,10 @@ data class BanLogEntity(
     val unbanned: Boolean = false,
 )
 
-@Entity(tableName = "threat_scores")
+@Entity(
+    tableName = "threat_scores",
+    indices = [Index(value = ["score"])],
+)
 data class ThreatScoreEntity(
     @PrimaryKey val hostOrNick: String,
     val score: Int,

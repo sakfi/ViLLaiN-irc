@@ -7,6 +7,7 @@ import com.villain.mirc.core.irc.protocol.IrcMessageParser
 import com.villain.mirc.core.irc.state.IrcStateTracker
 import com.villain.mirc.core.scripting.aliases.SlashAliasEngine
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -36,10 +37,19 @@ class MslScriptEngine @Inject constructor(
     private val stateTracker: IrcStateTracker,
     private val slashAliasEngine: SlashAliasEngine,
 ) {
+    private data class ActiveTimerEntry(
+        val scriptId: String?,
+        val job: Job,
+    )
+
+    private class StepBudget(
+        var steps: Int = 0,
+    )
+
     private val scripts = linkedMapOf<String, ParsedMslScript>()
     private val groupStates = ConcurrentHashMap<String, ConcurrentHashMap<String, Boolean>>() // scriptId -> (group -> enabled)
     private val globalVars = ConcurrentHashMap<String, String>()
-    private val activeTimers = ConcurrentHashMap<String, Job>()
+    private val activeTimers = ConcurrentHashMap<String, ActiveTimerEntry>()
     private val autoTimerCounter = AtomicInteger(1)
     private val logIdGen = AtomicLong(1L)
     private val scriptsLock = Any()
@@ -128,6 +138,7 @@ class MslScriptEngine @Inject constructor(
     ): LoadedMslScriptSummary? {
         val existing = synchronized(scriptsLock) { scripts[id] } ?: return null
         val disabled = currentDisabledGroups(id)
+        cancelTimersForScript(id)
         return loadScript(
             id = id,
             fileName = existing.fileName,
@@ -146,6 +157,9 @@ class MslScriptEngine @Inject constructor(
             scripts[id] = next
             next
         }
+        if (!enabled) {
+            cancelTimersForScript(id)
+        }
         publishStateSnapshots()
         logConsole(
             updated.fileName,
@@ -163,6 +177,7 @@ class MslScriptEngine @Inject constructor(
             scripts.remove(id)
             groupStates.remove(id)
         }
+        cancelTimersForScript(id)
         publishStateSnapshots()
         logConsole(removed.fileName, MslLogLevel.INFO, "Unloaded ${removed.fileName}")
     }
@@ -180,9 +195,18 @@ class MslScriptEngine @Inject constructor(
 
     fun getActiveTimerNames(): Set<String> = activeTimers.keys.toSet()
 
+    fun cancelTimersForScript(scriptId: String) {
+        val toCancel = activeTimers.entries.filter { it.value.scriptId == scriptId }
+        for ((timerName, entry) in toCancel) {
+            if (activeTimers.remove(timerName, entry)) {
+                entry.job.cancel()
+            }
+        }
+    }
+
     fun cancelAllTimers() {
-        for ((_, job) in activeTimers) {
-            job.cancel()
+        for ((_, entry) in activeTimers) {
+            entry.job.cancel()
         }
         activeTimers.clear()
     }
@@ -669,7 +693,7 @@ class MslScriptEngine @Inject constructor(
         val evalState: MslEvaluator.EvalState,
         val evaluator: MslEvaluator,
         val depth: Int,
-        var steps: Int = 0,
+        val stepBudget: StepBudget,
         var halted: Boolean = false,
         var haltedDefault: Boolean = false,
         var returned: Boolean = false,
@@ -685,6 +709,7 @@ class MslScriptEngine @Inject constructor(
         statements: List<MslStatement>,
         ctx: MslExecutionContext,
         depth: Int,
+        stepBudget: StepBudget = StepBudget(),
     ): MslExecutionResult {
         if (depth > MAX_RECURSION_DEPTH) {
             logConsole(script.fileName, MslLogLevel.ERROR, "Max recursion depth ($MAX_RECURSION_DEPTH) exceeded; execution halted.")
@@ -700,7 +725,7 @@ class MslScriptEngine @Inject constructor(
             resolveScriptDir = { hostBridge.getScriptDir() },
             onWarn = { msg -> logConsole(script.fileName, MslLogLevel.WARN, msg) },
             invokeCustomIdentifier = { callerScriptId, name, args ->
-                invokeCustomAliasAsIdentifier(callerScriptId, ctx, name, args, depth + 1)
+                invokeCustomAliasAsIdentifier(callerScriptId, ctx, name, args, depth + 1, stepBudget)
             },
         )
         val frame = ExecFrame(
@@ -708,6 +733,7 @@ class MslScriptEngine @Inject constructor(
             evalState = evalState,
             evaluator = evaluator,
             depth = depth,
+            stepBudget = stepBudget,
         )
         runStatementList(statements, frame)
         return MslExecutionResult(
@@ -726,6 +752,7 @@ class MslScriptEngine @Inject constructor(
         name: String,
         args: List<String>,
         depth: Int,
+        stepBudget: StepBudget,
     ): String? {
         val match = findAlias(scriptId = callerScriptId, aliasName = name.lowercase(), allowLocal = true)
             ?: return null
@@ -737,7 +764,7 @@ class MslScriptEngine @Inject constructor(
             rawArgs = joined,
             argTokens = args,
         )
-        val res = executeStatements(targetScript, aliasDef.body, childCtx, depth = depth)
+        val res = executeStatements(targetScript, aliasDef.body, childCtx, depth = depth, stepBudget = stepBudget)
         return res.returnValue ?: ""
     }
 
@@ -752,7 +779,7 @@ class MslScriptEngine @Inject constructor(
         var idx = 0
         while (idx < statements.size) {
             if (frame.returned || frame.halted || frame.loopBreak || frame.loopContinue) return
-            if (++frame.steps > MAX_EXECUTION_STEPS) {
+            if (++frame.stepBudget.steps > MAX_EXECUTION_STEPS) {
                 logConsole(frame.script.fileName, MslLogLevel.ERROR, "Execution step limit ($MAX_EXECUTION_STEPS) reached; aborting to keep UI responsive.")
                 frame.halted = true
                 return
@@ -785,7 +812,7 @@ class MslScriptEngine @Inject constructor(
                 }
                 is MslStatement.WhileLoop -> {
                     while (!frame.returned && !frame.halted && frame.evaluator.evaluateCondition(stmt.condition, frame.evalState)) {
-                        if (++frame.steps > MAX_EXECUTION_STEPS) {
+                        if (++frame.stepBudget.steps > MAX_EXECUTION_STEPS) {
                             logConsole(frame.script.fileName, MslLogLevel.ERROR, "Loop step limit reached; aborting while loop.")
                             frame.halted = true
                             break
@@ -951,8 +978,9 @@ class MslScriptEngine @Inject constructor(
                 }
             }
             "raw", "quote" -> {
-                if (evalArgs.isNotBlank()) {
-                    emitRaw(serverId, evalArgs, frame)
+                val sanitized = sanitizeRawIrcLine(evalArgs)
+                if (sanitized.isNotBlank()) {
+                    emitRaw(serverId, sanitized, frame)
                 }
             }
             "write" -> handleWriteCommand(evalArgs, frame)
@@ -971,7 +999,13 @@ class MslScriptEngine @Inject constructor(
                         rawArgs = evalArgs,
                         argTokens = tokens,
                     )
-                    val childRes = executeStatements(targetScript, aliasDef.body, childCtx, depth = frame.depth + 1)
+                    val childRes = executeStatements(
+                        script = targetScript,
+                        statements = aliasDef.body,
+                        ctx = childCtx,
+                        depth = frame.depth + 1,
+                        stepBudget = frame.stepBudget,
+                    )
                     frame.rawCommands.addAll(childRes.rawIrcCommands)
                     frame.echoes.addAll(childRes.echoes)
                     if (childRes.halted) frame.halted = true
@@ -1037,7 +1071,7 @@ class MslScriptEngine @Inject constructor(
         globalVars[key] = evaluated
         persistGlobals()
         if (unsetSec != null && unsetSec > 0) {
-            scheduleUnsetGlobal(key, unsetSec)
+            scheduleUnsetGlobal(key, unsetSec, scriptId = frame.script.id)
         }
     }
 
@@ -1084,7 +1118,7 @@ class MslScriptEngine @Inject constructor(
         } else {
             globalVars[key] = formatted
             persistGlobals()
-            if (unsetSec != null && unsetSec > 0) scheduleUnsetGlobal(key, unsetSec)
+            if (unsetSec != null && unsetSec > 0) scheduleUnsetGlobal(key, unsetSec, scriptId = frame.script.id)
         }
     }
 
@@ -1113,7 +1147,7 @@ class MslScriptEngine @Inject constructor(
         // `.timerName off`
         if (rest.equals("off", ignoreCase = true)) {
             if (explicitName.isNotEmpty()) {
-                activeTimers.remove(explicitName)?.cancel()
+                activeTimers.remove(explicitName)?.job?.cancel()
             } else {
                 cancelAllTimers()
             }
@@ -1149,22 +1183,27 @@ class MslScriptEngine @Inject constructor(
         val parsedStmts = MslParser.parseInlineCommands(evaluatedCommand)
         val capturedCtx = frame.evalState.ctx.copy()
         val capturedScript = frame.script
+        val ownerScriptId = capturedScript.id
 
-        activeTimers.remove(timerName)?.cancel()
-        val job = timerScope.launch {
+        activeTimers.remove(timerName)?.job?.cancel()
+        var entryRef: ActiveTimerEntry? = null
+        val job = timerScope.launch(start = CoroutineStart.LAZY) {
             try {
                 var count = 0
                 while (isActive && (reps == 0 || count < reps)) {
                     delay(delayMs)
-                    if (!isActive) break
+                    if (!isActive || !isScriptActive(ownerScriptId)) break
                     executeStatements(capturedScript, parsedStmts, capturedCtx, depth = 0)
                     count++
                 }
             } finally {
-                activeTimers.remove(timerName)
+                entryRef?.let { activeTimers.remove(timerName, it) }
             }
         }
-        activeTimers[timerName] = job
+        val entry = ActiveTimerEntry(scriptId = ownerScriptId, job = job)
+        entryRef = entry
+        activeTimers[timerName] = entry
+        job.start()
     }
 
     private fun handleEchoCommand(evalArgs: String, frame: ExecFrame) {
@@ -1240,10 +1279,23 @@ class MslScriptEngine @Inject constructor(
         }
         if (unbanSec != null && unbanSec > 0) {
             val delayMs = unbanSec * 1000L
-            timerScope.launch {
-                delay(delayMs)
-                hostBridge.sendRawIrc(serverId, IrcCommandBuilder.mode(chan, "-b", listOf(mask)))
+            val ownerScriptId = frame.script.id
+            val timerKey = "__ban_unban_${serverId}_${chan.lowercase()}_${mask.lowercase()}"
+            var entryRef: ActiveTimerEntry? = null
+            val job = timerScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    delay(delayMs)
+                    if (isActive && isScriptActive(ownerScriptId)) {
+                        hostBridge.sendRawIrc(serverId, IrcCommandBuilder.mode(chan, "-b", listOf(mask)))
+                    }
+                } finally {
+                    entryRef?.let { activeTimers.remove(timerKey, it) }
+                }
             }
+            val entry = ActiveTimerEntry(scriptId = ownerScriptId, job = job)
+            entryRef = entry
+            activeTimers.put(timerKey, entry)?.job?.cancel()
+            job.start()
         }
     }
 
@@ -1310,14 +1362,26 @@ class MslScriptEngine @Inject constructor(
         if (!file.exists() || target.isBlank()) return
         val lines = runCatching { file.readLines(Charsets.UTF_8) }.getOrDefault(emptyList()).take(50)
         val serverId = frame.evalState.ctx.serverId
-        timerScope.launch {
-            for (line in lines) {
-                if (line.isNotBlank()) {
-                    hostBridge.sendRawIrc(serverId, IrcCommandBuilder.privMsg(target, line))
-                    delay(delayMs)
+        val ownerScriptId = frame.script.id
+        val timerKey = "__play_${autoTimerCounter.getAndIncrement()}"
+        var entryRef: ActiveTimerEntry? = null
+        val job = timerScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                for (line in lines) {
+                    if (!isActive || !isScriptActive(ownerScriptId)) break
+                    if (line.isNotBlank()) {
+                        hostBridge.sendRawIrc(serverId, IrcCommandBuilder.privMsg(target, line))
+                        delay(delayMs)
+                    }
                 }
+            } finally {
+                entryRef?.let { activeTimers.remove(timerKey, it) }
             }
         }
+        val entry = ActiveTimerEntry(scriptId = ownerScriptId, job = job)
+        entryRef = entry
+        activeTimers.put(timerKey, entry)?.job?.cancel()
+        job.start()
     }
 
     private fun updateIniFile(file: File, section: String, item: String?, newValue: String?) {
@@ -1368,31 +1432,43 @@ class MslScriptEngine @Inject constructor(
         }
     }
 
-    private fun resolveSandboxedFile(rawPath: String): File? {
-        val cleaned = rawPath.trim().trim('"')
-        if (cleaned.isEmpty()) return null
-        val dir = hostBridge.getScriptDir().canonicalFile
-        val candidate = if (File(cleaned).isAbsolute) {
-            File(cleaned).canonicalFile
-        } else {
-            File(dir, cleaned).canonicalFile
+    private fun resolveSandboxedFile(rawPath: String): File? =
+        MslEvaluator.resolveSandboxedFile(
+            baseDir = hostBridge.getScriptDir(),
+            rawPath = rawPath,
+            allowBaseDir = false,
+        )
+
+    private fun scheduleUnsetGlobal(key: String, seconds: Long, scriptId: String? = null) {
+        val timerKey = "__unset_$key"
+        activeTimers.remove(timerKey)?.job?.cancel()
+        var entryRef: ActiveTimerEntry? = null
+        val job = timerScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                delay(seconds * 1000L)
+                if (globalVars.remove(key) != null) persistGlobals()
+            } finally {
+                entryRef?.let { activeTimers.remove(timerKey, it) }
+            }
         }
-        return if (candidate.path.startsWith(dir.path)) candidate else null
+        val entry = ActiveTimerEntry(scriptId = scriptId, job = job)
+        entryRef = entry
+        activeTimers[timerKey] = entry
+        job.start()
     }
 
-    private fun scheduleUnsetGlobal(key: String, seconds: Long) {
-        val timerKey = "__unset_$key"
-        activeTimers.remove(timerKey)?.cancel()
-        activeTimers[timerKey] = timerScope.launch {
-            delay(seconds * 1000L)
-            if (globalVars.remove(key) != null) persistGlobals()
-            activeTimers.remove(timerKey)
-        }
+    private fun isScriptActive(scriptId: String): Boolean = synchronized(scriptsLock) {
+        scripts[scriptId]?.enabled == true
     }
+
+    private fun sanitizeRawIrcLine(raw: String): String =
+        raw.replace("\r", "").replace("\n", "").replace("\u0000", "").trim()
 
     private suspend fun emitRaw(serverId: Long, rawLine: String, frame: ExecFrame) {
-        frame.rawCommands.add(rawLine)
-        hostBridge.sendRawIrc(serverId, rawLine)
+        val safeLine = rawLine.replace("\r", "").replace("\n", "").replace("\u0000", "")
+        if (safeLine.isBlank()) return
+        frame.rawCommands.add(safeLine)
+        hostBridge.sendRawIrc(serverId, safeLine)
     }
 
     private fun findAlias(scriptId: String?, aliasName: String, allowLocal: Boolean): Pair<ParsedMslScript, MslAliasDef>? {

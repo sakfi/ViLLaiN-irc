@@ -108,6 +108,7 @@ private enum class IrcOpDialogKind {
 @Composable
 fun NickActionSheet(
     contextInfo: NickActionContext,
+    confirmBeforeKickBan: Boolean = true,
     onAction: (NickActionPayload) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -120,6 +121,16 @@ fun NickActionSheet(
     var expandScriptMenu by remember { mutableStateOf(false) }
     var reason by remember { mutableStateOf("") }
     var activeIrcOpDialog by remember { mutableStateOf<IrcOpDialogKind?>(null) }
+    var pendingModerationAction by remember { mutableStateOf<NickActionPayload?>(null) }
+
+    fun requestModerationAction(payload: NickActionPayload) {
+        if (confirmBeforeKickBan) {
+            pendingModerationAction = payload
+        } else {
+            onAction(payload)
+            onDismiss()
+        }
+    }
 
     fun copyToClipboard(label: String, value: String) {
         val cm = androidContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -411,7 +422,7 @@ fun NickActionSheet(
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
-                                onClick = { onAction(NickActionPayload(NickAction.KICK, reason = reason)); onDismiss() },
+                                onClick = { requestModerationAction(NickActionPayload(NickAction.KICK, reason = reason)) },
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Default.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -419,7 +430,7 @@ fun NickActionSheet(
                                 Text("Kick")
                             }
                             OutlinedButton(
-                                onClick = { onAction(NickActionPayload(NickAction.BAN, reason = reason)); onDismiss() },
+                                onClick = { requestModerationAction(NickActionPayload(NickAction.BAN, reason = reason)) },
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -430,7 +441,7 @@ fun NickActionSheet(
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
-                                onClick = { onAction(NickActionPayload(NickAction.KICK_BAN, reason = reason)); onDismiss() },
+                                onClick = { requestModerationAction(NickActionPayload(NickAction.KICK_BAN, reason = reason)) },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = NickCrimson,
                                     contentColor = Color.White,
@@ -442,7 +453,7 @@ fun NickActionSheet(
                                 Text("Kick + Ban")
                             }
                             OutlinedButton(
-                                onClick = { onAction(NickActionPayload(NickAction.TIMED_BAN_30M, reason = reason)); onDismiss() },
+                                onClick = { requestModerationAction(NickActionPayload(NickAction.TIMED_BAN_30M, reason = reason)) },
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -595,6 +606,61 @@ fun NickActionSheet(
                 }
             }
         }
+    }
+
+    // Kick / Ban Confirmation Dialog (when confirmBeforeKickBan is enabled)
+    pendingModerationAction?.let { payload ->
+        val actionTitle = when (payload.action) {
+            NickAction.KICK -> "Confirm Kick"
+            NickAction.BAN -> "Confirm Ban"
+            NickAction.KICK_BAN -> "Confirm Kick + Ban"
+            NickAction.TIMED_BAN_30M -> "Confirm 30-Minute Ban"
+            else -> "Confirm Action"
+        }
+        val confirmLabel = when (payload.action) {
+            NickAction.KICK -> "Kick"
+            NickAction.BAN -> "Ban"
+            NickAction.KICK_BAN -> "Kick + Ban"
+            NickAction.TIMED_BAN_30M -> "Ban 30m"
+            else -> "Confirm"
+        }
+        val detailLines = buildString {
+            when (payload.action) {
+                NickAction.KICK -> append("Kick ${contextInfo.cleanNick} from ${contextInfo.channel}?")
+                NickAction.BAN -> append("Ban ${contextInfo.cleanNick} (${contextInfo.banHostmask}) in ${contextInfo.channel}?")
+                NickAction.KICK_BAN -> append("Kick and ban ${contextInfo.cleanNick} (${contextInfo.banHostmask}) from ${contextInfo.channel}?")
+                NickAction.TIMED_BAN_30M -> append("Kick and apply a 30-minute ban to ${contextInfo.cleanNick} (${contextInfo.banHostmask}) in ${contextInfo.channel}?")
+                else -> append("Proceed with this moderation action on ${contextInfo.cleanNick}?")
+            }
+            if (payload.reason.isNotBlank()) {
+                append("\n\nReason: ${payload.reason.trim()}")
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { pendingModerationAction = null },
+            title = { Text(actionTitle, fontWeight = FontWeight.Bold) },
+            text = { Text(detailLines, style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NickCrimson,
+                        contentColor = Color.White,
+                    ),
+                    onClick = {
+                        pendingModerationAction = null
+                        onAction(payload)
+                        onDismiss()
+                    },
+                ) {
+                    Text(confirmLabel)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingModerationAction = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     // IRCop Confirmation & Parameter Dialogs

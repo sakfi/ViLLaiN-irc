@@ -586,6 +586,7 @@ fun VillainShellScreen(
         }
         NickActionSheet(
             contextInfo = nickContext,
+            confirmBeforeKickBan = prefs.confirmBeforeKickBan,
             onAction = { payload ->
                 when (payload.action) {
                     NickAction.MENTION -> {
@@ -642,6 +643,7 @@ fun VillainShellScreen(
             exportStatus = exportStatus,
             onSearch = onSearchLogs,
             onExportTodayLogs = onExportTodayLogs,
+            onExportChannelLogs = onExportChannelLogs,
             onDismiss = {
                 showLogSearch = false
                 logSearchChannelFilter = null
@@ -1143,7 +1145,7 @@ private fun NicklistPanel(
             )
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                items(nicks) { nick ->
+                items(nicks, key = { it }) { nick ->
                     Text(
                         text = nick,
                         style = MaterialTheme.typography.bodyMedium,

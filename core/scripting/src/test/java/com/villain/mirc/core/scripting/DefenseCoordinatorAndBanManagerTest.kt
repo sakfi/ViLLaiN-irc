@@ -190,4 +190,92 @@ class DefenseCoordinatorAndBanManagerTest {
 
         coordinator.stop()
     }
+
+    @Test
+    fun rebanningAtomicallyReplacesPriorTimerWithoutErasingReplacement() = runTest {
+        val bus = IrcEventBus()
+        val tracker = IrcStateTracker()
+        val connMgr = IrcConnectionManager(bus, tracker)
+        val dao = FakeModerationDao()
+        val banMgr = UltimateBanManager(connMgr, dao)
+
+        // Ban #1 for 10s
+        banMgr.kickBanTimed(
+            scope = backgroundScope,
+            serverId = 1L,
+            channel = "#bangladesh",
+            nick = "Spammer",
+            hostmask = "Spammer!u@repeat.ip",
+            reason = "First ban",
+            durationSec = 10L,
+        )
+        assertEquals(1, banMgr.activeBans.value.size)
+
+        // Advance 5s and re-ban the same hostmask for 30s without manually unbanning first
+        advanceTimeBy(5.seconds)
+        banMgr.kickBanTimed(
+            scope = backgroundScope,
+            serverId = 1L,
+            channel = "#bangladesh",
+            nick = "Spammer",
+            hostmask = "Spammer!u@repeat.ip",
+            reason = "Extended ban",
+            durationSec = 30L,
+        )
+        assertEquals(1, banMgr.activeBans.value.size)
+        assertEquals("Extended ban", banMgr.activeBans.value.first().reason)
+
+        // Pass t=15s (well past original 10s deadline): replacement ban must STILL be active
+        advanceTimeBy(10.seconds)
+        assertEquals(1, banMgr.activeBans.value.size)
+
+        // Cancel all timers now — proves replacement timer was still tracked (not erased by old job's finally)
+        banMgr.cancelAllTimers()
+        advanceTimeBy(40.seconds)
+        assertEquals(1, banMgr.activeBans.value.size)
+    }
+
+    @Test
+    fun exportBanLogsCsvEscapesQuotesCommasAndNeutralizesFormulaInjection() {
+        val bus = IrcEventBus()
+        val tracker = IrcStateTracker()
+        val connMgr = IrcConnectionManager(bus, tracker)
+        val dao = FakeModerationDao()
+        val banMgr = UltimateBanManager(connMgr, dao)
+
+        val logs = listOf(
+            BanLogEntity(
+                id = 1L,
+                channel = "#bangladesh",
+                nick = "=CMD|' /C calc'!A0",
+                hostmask = "+1+1@evil.host",
+                reason = "-2+3, \"quoted\" reason",
+                bannedAtMillis = 1_700_000_000_000L,
+                unbanAtMillis = 1_700_001_800_000L,
+                unbanned = false,
+            ),
+            BanLogEntity(
+                id = 2L,
+                channel = "@SUM(A1:A2)",
+                nick = " =LeadingSpace",
+                hostmask = "*!*@safe.host",
+                reason = "Normal ban",
+                bannedAtMillis = 1_700_000_000_100L,
+                unbanAtMillis = 1_700_001_800_100L,
+                unbanned = true,
+            ),
+        )
+
+        val csv = banMgr.exportBanLogsCsv(logs).trim().lines()
+        assertEquals(3, csv.size)
+        assertEquals("timestamp,channel,nick,hostmask,reason,unban_at,unbanned", csv[0])
+        assertEquals(
+            "1700000000000,\"#bangladesh\",\"'=CMD|' /C calc'!A0\",\"'+1+1@evil.host\",\"'-2+3, \"\"quoted\"\" reason\",1700001800000,false",
+            csv[1],
+        )
+        assertEquals(
+            "1700000000100,\"'@SUM(A1:A2)\",\"' =LeadingSpace\",\"*!*@safe.host\",\"Normal ban\",1700001800100,true",
+            csv[2],
+        )
+    }
 }

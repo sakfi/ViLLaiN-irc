@@ -47,9 +47,30 @@ data class DefenseVerdict(
  * Deterministic sliding-window flood, repeat, CTCP, join/part cycle, invite/ad,
  * and leetspeak Bangla/English profanity engine with 0-100 heuristic threat radar (@UDS_Radar).
  * Zero AI / LLM calls.
+ *
+ * All per-user tracking maps enforce bounded capacity caps and TTL eviction so memory
+ * stays bounded during long-running IRC sessions across busy channels.
  */
 @Singleton
-class UltimateDefenseEngine @Inject constructor() {
+class UltimateDefenseEngine internal constructor(
+    private val maxTrackedKeys: Int,
+    private val maxRadarEntries: Int,
+    private val entryTtlMs: Long,
+    private val pruneIntervalMs: Long,
+) {
+    @Inject
+    constructor() : this(
+        maxTrackedKeys = DEFAULT_MAX_TRACKED_KEYS,
+        maxRadarEntries = DEFAULT_MAX_RADAR_ENTRIES,
+        entryTtlMs = DEFAULT_ENTRY_TTL_MS,
+        pruneIntervalMs = DEFAULT_PRUNE_INTERVAL_MS,
+    )
+
+    private data class LastMessageRecord(
+        val text: String,
+        val count: Int,
+        val updatedAtMs: Long,
+    )
 
     private val _config = MutableStateFlow(UdsConfig())
     val config: StateFlow<UdsConfig> = _config.asStateFlow()
@@ -58,10 +79,20 @@ class UltimateDefenseEngine @Inject constructor() {
     val radar: StateFlow<List<ThreatRadarEntry>> = _radar.asStateFlow()
 
     private val lineTimestamps = ConcurrentHashMap<String, ArrayDeque<Long>>()
-    private val lastMessages = ConcurrentHashMap<String, Pair<String, Int>>()
+    private val lastMessages = ConcurrentHashMap<String, LastMessageRecord>()
     private val ctcpTimestamps = ConcurrentHashMap<String, ArrayDeque<Long>>()
     private val cycleTimestamps = ConcurrentHashMap<String, ArrayDeque<Long>>()
     private val scores = ConcurrentHashMap<String, ThreatRadarEntry>()
+
+    private val customWordRegexCacheLock = Any()
+    private val customWordRegexCache = object : LinkedHashMap<String, Regex>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Regex>?): Boolean =
+            size > MAX_CUSTOM_WORD_REGEX_CACHE
+    }
+
+    private val pruneLock = Any()
+    @Volatile
+    private var lastPruneAtMs: Long = Long.MIN_VALUE
 
     private val inviteRegex = Regex(
         "(?i)(discord\\.gg/|discord\\.com/invite/|t\\.me/|telegram\\.me/|chat\\.whatsapp\\.com/|irc://|join\\s+#[a-z0-9_\\-]+)"
@@ -113,12 +144,16 @@ class UltimateDefenseEngine @Inject constructor() {
             if (norm.isNotEmpty()) {
                 var repeatTriggered = 0
                 lastMessages.compute(key) { _, prev ->
-                    val count = if (prev != null && prev.first == norm) prev.second + 1 else 1
+                    val count = if (prev != null && prev.text == norm && nowMs - prev.updatedAtMs <= entryTtlMs) {
+                        prev.count + 1
+                    } else {
+                        1
+                    }
                     if (count >= cfg.repeatThreshold) {
                         repeatTriggered = count
                         null
                     } else {
-                        norm to count
+                        LastMessageRecord(norm, count, nowMs)
                     }
                 }
                 if (repeatTriggered > 0) {
@@ -140,13 +175,15 @@ class UltimateDefenseEngine @Inject constructor() {
             val matchedDefault = DEFAULT_BAD_WORD_REGEXES.any { it.containsMatchIn(normalized) }
             val matchedCustom = !matchedDefault && customBadWords.any { rawWord ->
                 val w = TextNormalizer.normalizeForProfanity(rawWord)
-                w.isNotBlank() && Regex("\\b${Regex.escape(w)}\\b").containsMatchIn(normalized)
+                w.isNotBlank() && cachedWordBoundaryRegex(w).containsMatchIn(normalized)
             }
             if (matchedDefault || matchedCustom) {
                 reasons.add("Banned word detected")
                 delta += 80
             }
         }
+
+        maybePrune(nowMs)
 
         if (delta == 0) return DefenseVerdict(false, "", 0, scores[key]?.score ?: 0)
         return recordThreat(key, nick, hostmask, channel, delta, reasons.joinToString("; "), nowMs, cfg.threatActionThreshold)
@@ -178,6 +215,7 @@ class UltimateDefenseEngine @Inject constructor() {
                 false
             }
         }
+        maybePrune(nowMs)
         return if (triggered) {
             recordThreat(key, nick, hostmask, channel, 75, "CTCP flood", nowMs, cfg.threatActionThreshold)
         } else {
@@ -210,6 +248,7 @@ class UltimateDefenseEngine @Inject constructor() {
                 false
             }
         }
+        maybePrune(nowMs)
         return if (triggered) {
             recordThreat(key, nick, hostmask, channel, 70, "Join/Part flood cycle", nowMs, cfg.threatActionThreshold)
         } else {
@@ -226,7 +265,9 @@ class UltimateDefenseEngine @Inject constructor() {
         nowMs: Long = System.currentTimeMillis(),
     ): DefenseVerdict {
         val key = "${channel.lowercase()}:${nick.lowercase()}"
-        return recordThreat(key, nick, hostmask, channel, delta, reason, nowMs, _config.value.threatActionThreshold)
+        val verdict = recordThreat(key, nick, hostmask, channel, delta, reason, nowMs, _config.value.threatActionThreshold)
+        maybePrune(nowMs)
+        return verdict
     }
 
     fun clearRadarEntry(key: String) {
@@ -238,6 +279,109 @@ class UltimateDefenseEngine @Inject constructor() {
         scores.clear()
         publishRadar()
     }
+
+    /**
+     * Evicts expired entries (older than [entryTtlMs]) and enforces hard capacity caps
+     * on all internal tracking maps.
+     */
+    fun pruneStaleEntries(nowMs: Long = System.currentTimeMillis()) {
+        synchronized(pruneLock) {
+            lastPruneAtMs = nowMs
+            val cutoff = nowMs - entryTtlMs
+
+            pruneDequeMap(lineTimestamps, cutoff, maxTrackedKeys)
+            pruneDequeMap(ctcpTimestamps, cutoff, maxTrackedKeys)
+            pruneDequeMap(cycleTimestamps, cutoff, maxTrackedKeys)
+
+            // Prune lastMessages by TTL then hard cap
+            lastMessages.entries.removeIf { (_, rec) -> rec.updatedAtMs < cutoff }
+            if (lastMessages.size > maxTrackedKeys) {
+                val excess = lastMessages.size - maxTrackedKeys
+                lastMessages.entries
+                    .sortedBy { it.value.updatedAtMs }
+                    .take(excess)
+                    .forEach { (k, v) -> lastMessages.remove(k, v) }
+            }
+
+            // Prune threat scores by TTL then hard cap
+            var radarChanged = scores.entries.removeIf { (_, entry) -> entry.updatedAtMillis < cutoff }
+            if (scores.size > maxRadarEntries) {
+                val excess = scores.size - maxRadarEntries
+                scores.entries
+                    .sortedBy { it.value.updatedAtMillis }
+                    .take(excess)
+                    .forEach { (k, v) ->
+                        if (scores.remove(k, v)) radarChanged = true
+                    }
+            }
+            if (radarChanged) {
+                publishRadar()
+            }
+        }
+    }
+
+    internal fun trackedMapSizes(): TrackedMapSizes = TrackedMapSizes(
+        lineTimestamps = lineTimestamps.size,
+        lastMessages = lastMessages.size,
+        ctcpTimestamps = ctcpTimestamps.size,
+        cycleTimestamps = cycleTimestamps.size,
+        scores = scores.size,
+    )
+
+    internal data class TrackedMapSizes(
+        val lineTimestamps: Int,
+        val lastMessages: Int,
+        val ctcpTimestamps: Int,
+        val cycleTimestamps: Int,
+        val scores: Int,
+    )
+
+    private fun maybePrune(nowMs: Long) {
+        val needsCapPrune = lineTimestamps.size > maxTrackedKeys ||
+            lastMessages.size > maxTrackedKeys ||
+            ctcpTimestamps.size > maxTrackedKeys ||
+            cycleTimestamps.size > maxTrackedKeys ||
+            scores.size > maxRadarEntries
+        val last = lastPruneAtMs
+        val intervalElapsed = last == Long.MIN_VALUE || nowMs - last >= pruneIntervalMs
+        if (needsCapPrune || intervalElapsed) {
+            pruneStaleEntries(nowMs)
+        }
+    }
+
+    private fun pruneDequeMap(
+        map: ConcurrentHashMap<String, ArrayDeque<Long>>,
+        cutoffMs: Long,
+        maxKeys: Int,
+    ) {
+        val lastSeenByKey = ArrayList<Pair<String, Long>>(map.size)
+        val iter = map.entries.iterator()
+        while (iter.hasNext()) {
+            val (key, deque) = iter.next()
+            val latest = synchronized(deque) {
+                if (deque.isEmpty()) Long.MIN_VALUE else deque.last()
+            }
+            if (latest == Long.MIN_VALUE || latest < cutoffMs) {
+                map.remove(key, deque)
+            } else {
+                lastSeenByKey.add(key to latest)
+            }
+        }
+        if (map.size > maxKeys) {
+            val excess = map.size - maxKeys
+            lastSeenByKey.sortBy { it.second }
+            for (i in 0 until minOf(excess, lastSeenByKey.size)) {
+                map.remove(lastSeenByKey[i].first)
+            }
+        }
+    }
+
+    private fun cachedWordBoundaryRegex(normalizedWord: String): Regex =
+        synchronized(customWordRegexCacheLock) {
+            customWordRegexCache.getOrPut(normalizedWord) {
+                Regex("\\b${Regex.escape(normalizedWord)}\\b")
+            }
+        }
 
     private fun recordThreat(
         key: String,
@@ -261,6 +405,9 @@ class UltimateDefenseEngine @Inject constructor() {
                 updatedAtMillis = nowMs,
             )
         }!!
+        if (scores.size > maxRadarEntries) {
+            pruneStaleEntries(nowMs)
+        }
         publishRadar()
         return DefenseVerdict(
             shouldPunish = updated.score >= threshold,
@@ -278,6 +425,12 @@ class UltimateDefenseEngine @Inject constructor() {
         nick.lowercase() in SERVICE_NICKS
 
     companion object {
+        const val DEFAULT_MAX_TRACKED_KEYS = 2_000
+        const val DEFAULT_MAX_RADAR_ENTRIES = 500
+        const val DEFAULT_ENTRY_TTL_MS = 30L * 60L * 1_000L // 30 minutes
+        const val DEFAULT_PRUNE_INTERVAL_MS = 60_000L // 1 minute
+        private const val MAX_CUSTOM_WORD_REGEX_CACHE = 512
+
         val DEFAULT_BAD_WORDS: Set<String> = setOf(
             "shuyorer", "maagi", "nengta", "shuyor", "maagir", "jaroz",
             "choda", "chod", "chudbi", "magi", "magir", "charal", "zaroz",

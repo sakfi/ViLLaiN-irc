@@ -75,7 +75,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -182,7 +185,7 @@ data class SettingsCallbacks(
     val onAddServiceNick: (String) -> Unit,
     val onRemoveServiceNick: (String) -> Unit,
     val onSaveServer: (ServerEntity, String?) -> Unit,
-    val onGetServerIdentifyPassword: (Long) -> String,
+    val onGetServerIdentifyPassword: suspend (Long) -> String,
     val onDeleteServer: (Long) -> Unit,
     val onAddIgnoreRule: (hostmask: String, network: String) -> Unit,
     val onDeleteIgnoreRule: (Long) -> Unit,
@@ -986,6 +989,15 @@ fun SettingsScreen(
                                     },
                                 )
                             }
+                            var previewWallpaperAlpha by remember(prefs.wallpaperAlpha) {
+                                mutableFloatStateOf(prefs.wallpaperAlpha)
+                            }
+                            var previewFontSizeSp by remember(prefs.messageFontSizeSp) {
+                                mutableIntStateOf(prefs.messageFontSizeSp)
+                            }
+                            var previewSpacingDp by remember(prefs.messageSpacingDp) {
+                                mutableIntStateOf(prefs.messageSpacingDp)
+                            }
                             if (matches("wallpaper", "background", "overlay", "opacity", "brightness", "scrim", "oled")) {
                                 SettingSwitchRow(
                                     title = "Wallpaper Overlay",
@@ -994,14 +1006,15 @@ fun SettingsScreen(
                                     onCheckedChange = callbacks.onSetWallpaperOverlay,
                                 )
                                 if (prefs.wallpaperOverlayEnabled) {
-                                    val opacityPct = (prefs.wallpaperAlpha * 100).roundToInt()
+                                    val opacityPct = (previewWallpaperAlpha * 100).roundToInt()
                                     SettingSliderRow(
                                         title = "Wallpaper Opacity / Brightness",
                                         valueLabel = if (opacityPct == 0) "0% (OLED Black)" else "$opacityPct%",
-                                        value = prefs.wallpaperAlpha,
+                                        value = previewWallpaperAlpha,
                                         valueRange = 0f..1f,
                                         steps = 19,
-                                        onValueChange = callbacks.onSetWallpaperAlpha,
+                                        onValueChange = { previewWallpaperAlpha = it },
+                                        onValueChangeFinished = { callbacks.onSetWallpaperAlpha(previewWallpaperAlpha) },
                                     )
                                 }
                             }
@@ -1023,21 +1036,23 @@ fun SettingsScreen(
                             if (matches("font", "size", "text")) {
                                 SettingSliderRow(
                                     title = "Message Font Size",
-                                    valueLabel = "${prefs.messageFontSizeSp} sp",
-                                    value = prefs.messageFontSizeSp.toFloat(),
+                                    valueLabel = "$previewFontSizeSp sp",
+                                    value = previewFontSizeSp.toFloat(),
                                     valueRange = 10f..22f,
                                     steps = 11,
-                                    onValueChange = { callbacks.onSetMessageFontSizeSp(it.roundToInt()) },
+                                    onValueChange = { previewFontSizeSp = it.roundToInt() },
+                                    onValueChangeFinished = { callbacks.onSetMessageFontSizeSp(previewFontSizeSp) },
                                 )
                             }
                             if (matches("spacing", "compact", "padding", "line")) {
                                 SettingSliderRow(
                                     title = "Message Line Spacing",
-                                    valueLabel = "${prefs.messageSpacingDp} dp",
-                                    value = prefs.messageSpacingDp.toFloat(),
+                                    valueLabel = "$previewSpacingDp dp",
+                                    value = previewSpacingDp.toFloat(),
                                     valueRange = 0f..10f,
                                     steps = 9,
-                                    onValueChange = { callbacks.onSetMessageSpacingDp(it.roundToInt()) },
+                                    onValueChange = { previewSpacingDp = it.roundToInt() },
+                                    onValueChangeFinished = { callbacks.onSetMessageSpacingDp(previewSpacingDp) },
                                 )
                             }
                             // Live chat line + wallpaper/scrim preview
@@ -1047,7 +1062,7 @@ fun SettingsScreen(
                             val defaultBg = if (previewOnDark) Color.Black else MaterialTheme.colorScheme.background
                             val previewTsColor = if (previewOnDark) Color(0xFFB4BAC4) else MaterialTheme.colorScheme.onSurfaceVariant
                             val previewNickColor = if (previewOnDark) Color(0xFF00E5FF) else MaterialTheme.colorScheme.primary
-                            val previewOpacity = prefs.wallpaperAlpha.coerceIn(0f, 1f)
+                            val previewOpacity = previewWallpaperAlpha.coerceIn(0f, 1f)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1080,7 +1095,7 @@ fun SettingsScreen(
                                     if (prefs.showTimestamps) {
                                         Text(
                                             text = ChatTextHelpers.formatTimestamp(System.currentTimeMillis(), prefs.timestampFormat),
-                                            fontSize = (prefs.messageFontSizeSp - 2).coerceIn(9, 18).sp,
+                                            fontSize = (previewFontSizeSp - 2).coerceIn(9, 18).sp,
                                             fontFamily = FontFamily.Monospace,
                                             color = previewTsColor,
                                         )
@@ -1094,7 +1109,7 @@ fun SettingsScreen(
                                     }
                                     Text(
                                         text = "<${prefs.defaultNick}> ",
-                                        fontSize = prefs.messageFontSizeSp.sp,
+                                        fontSize = previewFontSizeSp.sp,
                                         fontFamily = ff,
                                         fontWeight = FontWeight.Bold,
                                         color = previewNickColor,
@@ -1105,7 +1120,7 @@ fun SettingsScreen(
                                         } else {
                                             androidx.compose.ui.text.AnnotatedString(MircFormatter.stripFormatting(previewRaw))
                                         },
-                                        fontSize = prefs.messageFontSizeSp.sp,
+                                        fontSize = previewFontSizeSp.sp,
                                         fontFamily = ff,
                                         color = defaultFg,
                                         modifier = Modifier.weight(1f),
@@ -2029,6 +2044,7 @@ private fun SettingSliderRow(
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int = 0,
     onValueChange: (Float) -> Unit,
+    onValueChangeFinished: (() -> Unit)? = null,
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(
@@ -2046,6 +2062,7 @@ private fun SettingSliderRow(
         Slider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange,
             steps = steps,
         )
@@ -2095,12 +2112,13 @@ private fun ServersManagerDialog(
     servers: List<ServerEntity>,
     serverIdsWithPassword: Set<Long>,
     defaultPrefs: UserPreferencesSnapshot,
-    onLoadIdentifyPassword: (Long) -> String,
+    onLoadIdentifyPassword: suspend (Long) -> String,
     onSave: (ServerEntity, String?) -> Unit,
     onDelete: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var editing by remember { mutableStateOf<ServerEntity?>(null) }
+    var serverPendingDelete by remember { mutableStateOf<ServerEntity?>(null) }
 
     if (editing != null) {
         val current = editing!!
@@ -2126,10 +2144,20 @@ private fun ServersManagerDialog(
             mutableStateOf(current.nickServService.ifBlank { "NickServ" })
         }
         var identifyAccount by remember(current) { mutableStateOf(current.identifyAccount) }
-        var identifyPassword by remember(current) {
-            mutableStateOf(if (current.id > 0L) onLoadIdentifyPassword(current.id) else "")
-        }
+        var identifyPassword by remember(current) { mutableStateOf("") }
+        var passwordLoaded by remember(current) { mutableStateOf(current.id <= 0L) }
+        var passwordDirty by remember(current) { mutableStateOf(false) }
         var passwordVisible by remember(current) { mutableStateOf(false) }
+
+        LaunchedEffect(current.id) {
+            if (current.id > 0L) {
+                val loaded = onLoadIdentifyPassword(current.id)
+                if (!passwordDirty) {
+                    identifyPassword = loaded
+                }
+                passwordLoaded = true
+            }
+        }
 
         AlertDialog(
             onDismissRequest = { editing = null },
@@ -2334,7 +2362,10 @@ private fun ServersManagerDialog(
                             )
                             OutlinedTextField(
                                 value = identifyPassword,
-                                onValueChange = { identifyPassword = it },
+                                onValueChange = {
+                                    identifyPassword = it
+                                    passwordDirty = true
+                                },
                                 label = { Text("Password") },
                                 singleLine = true,
                                 visualTransformation = if (passwordVisible) {
@@ -2385,7 +2416,7 @@ private fun ServersManagerDialog(
                                 identifyAccount = identifyAccount.trim(),
                                 nickServService = nickServService.trim().ifBlank { "NickServ" },
                             ),
-                            identifyPassword,
+                            if (passwordLoaded || passwordDirty) identifyPassword else null,
                         )
                         editing = null
                     },
@@ -2470,7 +2501,7 @@ private fun ServersManagerDialog(
                                 }
                             }
                         }
-                        IconButton(onClick = { onDelete(srv.id) }) {
+                        IconButton(onClick = { serverPendingDelete = srv }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete ${srv.network}", tint = MaterialTheme.colorScheme.error)
                         }
                     }
@@ -2479,6 +2510,35 @@ private fun ServersManagerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
     )
+
+    serverPendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { serverPendingDelete = null },
+            title = { Text("Delete Server?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Delete \"${target.network}\" (${target.host}:${target.port})? Saved channels and chat logs associated with this server will also be permanently removed.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        val idToDelete = target.id
+                        serverPendingDelete = null
+                        onDelete(idToDelete)
+                    },
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { serverPendingDelete = null }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -2510,6 +2570,7 @@ private fun CredentialVaultDialog(
     var network by remember { mutableStateOf(defaultNetwork) }
     var accountOrNick by remember { mutableStateOf(defaultNick) }
     var password by remember { mutableStateOf("") }
+    var showWipeConfirm by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2569,7 +2630,7 @@ private fun CredentialVaultDialog(
                     entries.forEach { label ->
                         Text("• $label", style = MaterialTheme.typography.bodySmall)
                     }
-                    TextButton(onClick = onClearAll) {
+                    TextButton(onClick = { showWipeConfirm = true }) {
                         Text("Wipe Entire Vault", color = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -2577,6 +2638,34 @@ private fun CredentialVaultDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
     )
+
+    if (showWipeConfirm) {
+        AlertDialog(
+            onDismissRequest = { showWipeConfirm = false },
+            title = { Text("Wipe Entire Vault?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Permanently erase all saved NickServ, SASL, and server passwords from the Android Keystore vault? This action cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        showWipeConfirm = false
+                        onClearAll()
+                    },
+                ) { Text("Wipe Vault") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWipeConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @Composable

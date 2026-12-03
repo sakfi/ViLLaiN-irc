@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import com.villain.mirc.core.storage.db.entity.BadNickEntity
 import com.villain.mirc.core.storage.db.entity.BanLogEntity
 import com.villain.mirc.core.storage.db.entity.BanPatternEntity
@@ -25,10 +26,10 @@ interface ServerDao {
     @Query("SELECT * FROM servers")
     suspend fun getAll(): List<ServerEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertAll(servers: List<ServerEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insert(server: ServerEntity): Long
 
     @Query("DELETE FROM servers WHERE id = :id")
@@ -70,6 +71,16 @@ interface ChatMessageDao {
 
     @Query("SELECT COUNT(*) FROM chat_messages")
     suspend fun countAll(): Int
+
+    @Query("DELETE FROM chat_messages WHERE timestampMillis < :cutoffMillis")
+    suspend fun deleteOlderThan(cutoffMillis: Long): Int
+
+    @Query(
+        "DELETE FROM chat_messages WHERE id NOT IN (" +
+            "SELECT id FROM chat_messages ORDER BY timestampMillis DESC, id DESC LIMIT :maxRows" +
+            ")"
+    )
+    suspend fun pruneToMaxRows(maxRows: Int): Int
 
     @Query("DELETE FROM chat_messages")
     suspend fun clearAll()

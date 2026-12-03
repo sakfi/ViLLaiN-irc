@@ -5,6 +5,7 @@ import com.villain.mirc.core.irc.state.IrcStateTracker
 import com.villain.mirc.core.scripting.aliases.SlashAliasEngine
 import com.villain.mirc.core.scripting.automation.AutomationModules
 import com.villain.mirc.core.scripting.defense.UltimateDefenseEngine
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -56,7 +57,9 @@ class MslScriptEngineTest {
         override fun getScriptDir(): File = scriptDir
     }
 
-    private fun createHarness(): Triple<MslScriptEngine, FakeHostBridge, SlashAliasEngine> {
+    private fun createHarness(
+        timerScope: CoroutineScope? = null,
+    ): Triple<MslScriptEngine, FakeHostBridge, SlashAliasEngine> {
         val stateTracker = IrcStateTracker()
         val slashAliasEngine = SlashAliasEngine(
             stateTracker = stateTracker,
@@ -67,7 +70,11 @@ class MslScriptEngineTest {
         val scriptDir = tempFolder.newFolder("msl_scripts_${System.nanoTime()}")
         val bridge = FakeHostBridge(scriptDir)
         val store = InMemoryMslVariableStore()
-        engine.configure(hostBridge = bridge, variableStore = store)
+        if (timerScope != null) {
+            engine.configure(hostBridge = bridge, variableStore = store, timerScope = timerScope)
+        } else {
+            engine.configure(hostBridge = bridge, variableStore = store)
+        }
         return Triple(engine, bridge, slashAliasEngine)
     }
 
@@ -468,5 +475,222 @@ class MslScriptEngineTest {
         assertTrue(res.handled)
         assertTrue(res.echoes.any { it.second.startsWith("Still Running:") })
         assertTrue(engine.consoleLogs.value.any { it.level == MslLogLevel.WARN && it.message.contains("Windows-only", ignoreCase = true) })
+    }
+
+    @Test
+    fun blocksSiblingDirectoryTraversalAndStripsRawProtocolInjectionAndHandlesMaxIntRand() = runTest {
+        val (engine, bridge, _) = createHarness()
+        val scriptDir = bridge.getScriptDir()
+        // Create sibling directory whose path starts with scriptDir.path as a raw string prefix
+        val siblingDir = File(scriptDir.parentFile, "${scriptDir.name}_other").apply { mkdirs() }
+        val secretFile = File(siblingDir, "secret.txt").apply { writeText("TOP_SECRET\n", Charsets.UTF_8) }
+
+        val src = msl(
+            """
+            alias sec_test {
+              write ../${siblingDir.name}/pwned.txt hacked
+              var %leaked = §read(../${siblingDir.name}/secret.txt, 1)
+              var %exists = §isfile(../${siblingDir.name}/secret.txt)
+              var %r = §rand(0, 2147483647)
+              raw PRIVMSG #bangladesh :hello $+ §crlf $+ QUIT :injected
+              quote NOTICE #bangladesh :ok $+ §chr(13) $+ §chr(10) $+ §chr(0) $+ PART #bangladesh
+              echo -a leaked=%leaked exists=%exists rand=%r
+            }
+            """
+        )
+
+        engine.loadScript("sec1", "security.mrc", src)
+        val res = engine.executePublicAlias(1L, "#bangladesh", "sec_test", "")
+        assertTrue(res.handled)
+
+        // Sibling directory traversal blocked for both read and write
+        assertFalse(File(siblingDir, "pwned.txt").exists())
+        assertTrue(secretFile.exists())
+        val echoLine = res.echoes.last().second
+        assertFalse("Secret leaked via sibling traversal: $echoLine", echoLine.contains("TOP_SECRET"))
+        assertTrue("Expected exists=\$false, got: $echoLine", echoLine.contains("exists=\$false"))
+
+        // $rand(0, Int.MAX_VALUE) did not throw overflow exception and produced a valid non-negative Int
+        val randValue = echoLine.substringAfter("rand=").trim().toLongOrNull()
+        assertTrue("Expected valid rand value in 0..Int.MAX_VALUE, got: $echoLine", randValue != null && randValue in 0L..Int.MAX_VALUE.toLong())
+
+        // /raw and /quote must never contain CR, LF, or NUL
+        assertEquals(2, res.rawIrcCommands.size)
+        for (cmd in res.rawIrcCommands) {
+            assertFalse("CR found in raw IRC command: $cmd", cmd.contains('\r'))
+            assertFalse("LF found in raw IRC command: $cmd", cmd.contains('\n'))
+            assertFalse("NUL found in raw IRC command: $cmd", cmd.contains('\u0000'))
+        }
+
+        // MslEvaluator.wildcardMatch must handle ReDoS-style patterns in linear time
+        val evilPattern = "*x".repeat(30) + "*y"
+        val evilText = "x".repeat(2000) + "z"
+        val startNs = System.nanoTime()
+        assertFalse(MslEvaluator.wildcardMatch(evilPattern, evilText, ignoreCase = true))
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue("MslEvaluator.wildcardMatch took too long: ${elapsedMs}ms", elapsedMs < 500L)
+    }
+
+    @Test
+    fun disablingOrUnloadingScriptCancelsOnlyItsActiveTimers() = runTest {
+        val (engine, bridge, _) = createHarness(timerScope = this)
+        val srcA = msl(
+            """
+            alias start_a {
+              .timerA -m 0 100 msg #bangladesh tickA
+            }
+            """
+        )
+        val srcB = msl(
+            """
+            alias start_b {
+              .timerB -m 0 100 msg #bangladesh tickB
+            }
+            """
+        )
+
+        engine.loadScript("scriptA", "a.mrc", srcA)
+        engine.loadScript("scriptB", "b.mrc", srcB)
+        engine.executePublicAlias(1L, "#bangladesh", "start_a", "")
+        engine.executePublicAlias(1L, "#bangladesh", "start_b", "")
+
+        assertTrue("timera" in engine.getActiveTimerNames() || "a" in engine.getActiveTimerNames())
+        assertTrue("b" in engine.getActiveTimerNames())
+
+        // Disable scriptA: timerA must cancel immediately, timerB stays active
+        engine.setScriptEnabled("scriptA", false)
+        assertFalse("a" in engine.getActiveTimerNames())
+        assertTrue("b" in engine.getActiveTimerNames())
+
+        advanceTimeBy(250.milliseconds)
+        runCurrent()
+        assertTrue(bridge.sentRaw.none { it.second.contains("tickA") })
+        assertTrue(bridge.sentRaw.any { it.second.contains("tickB") })
+
+        // Unload scriptB: timerB must cancel immediately and stop firing
+        val countBeforeUnload = bridge.sentRaw.count { it.second.contains("tickB") }
+        engine.unloadScript("scriptB")
+        assertFalse("b" in engine.getActiveTimerNames())
+
+        advanceTimeBy(500.milliseconds)
+        runCurrent()
+        assertEquals(countBeforeUnload, bridge.sentRaw.count { it.second.contains("tickB") })
+    }
+
+    @Test
+    fun enforcesSharedCumulativeStepLimitAcrossRecursiveAliasCalls() = runTest {
+        val (engine, _, _) = createHarness()
+        // Each leaf call runs 250 loop iterations; calling it 12 times from a nested alias would be
+        // > 3,000 steps (> MAX_EXECUTION_STEPS = 2000) if step budget is shared across frames,
+        // whereas per-frame resetting would have let all 12 calls finish (12 * 250 steps).
+        val src = msl(
+            """
+            alias inner_burn {
+              var %i = 0
+              while (%i < 250) {
+                inc %i
+              }
+              inc %total_calls
+            }
+            alias outer_burn {
+              set %total_calls 0
+              var %k = 0
+              while (%k < 12) {
+                inner_burn
+                inc %k
+              }
+            }
+            """
+        )
+
+        engine.loadScript("step1", "step_limit.mrc", src)
+        val res = engine.executePublicAlias(1L, "#bangladesh", "outer_burn", "")
+
+        assertTrue("Expected execution to halt when cumulative step limit is exceeded", res.halted)
+        val completedCalls = engine.getGlobalVariable("%total_calls")?.toIntOrNull() ?: 0
+        assertTrue("Expected fewer than 12 nested calls to finish under shared step budget, got $completedCalls", completedCalls < 12)
+        assertTrue(engine.consoleLogs.value.any { it.level == MslLogLevel.ERROR && it.message.contains("step limit", ignoreCase = true) })
+    }
+
+    @Test
+    fun capsNestedStrOutputLengthWithoutOom() = runTest {
+        val (engine, _, _) = createHarness()
+        val src = msl(
+            """
+            alias str_bomb {
+              var %nested = §str(§str(§str(A, 500), 500), 500)
+              var %huge = §str(XY, 9999999)
+              var %normal = §str(ab, 3)
+              echo -a nestedLen=§len(%nested) hugeLen=§len(%huge) normal=%normal
+            }
+            """
+        )
+
+        engine.loadScript("str1", "str_cap.mrc", src)
+        val res = engine.executePublicAlias(1L, "#bangladesh", "str_bomb", "")
+        assertTrue(res.handled)
+
+        val echoLine = res.echoes.last().second
+        assertTrue(
+            "Expected nested \$str length capped at ${MslEvaluator.MAX_STR_OUTPUT_LENGTH}, got: $echoLine",
+            echoLine.contains("nestedLen=${MslEvaluator.MAX_STR_OUTPUT_LENGTH}"),
+        )
+        assertTrue(
+            "Expected huge \$str length capped at ${MslEvaluator.MAX_STR_OUTPUT_LENGTH}, got: $echoLine",
+            echoLine.contains("hugeLen=${MslEvaluator.MAX_STR_OUTPUT_LENGTH}"),
+        )
+        assertTrue(
+            "Expected normal \$str to remain intact, got: $echoLine",
+            echoLine.contains("normal=ababab"),
+        )
+    }
+
+    @Test
+    fun disablingOrUnloadingScriptCancelsBanUnbanAndPlayTimers() = runTest {
+        val (engine, bridge, _) = createHarness(timerScope = this)
+        val playFile = File(bridge.getScriptDir(), "lines.txt").apply {
+            writeText("line1\nline2\nline3\n", Charsets.UTF_8)
+        }
+        assertTrue(playFile.exists())
+
+        val src = msl(
+            """
+            alias start_bg {
+              ban -u5 #bangladesh Troll
+              play #bangladesh lines.txt 200
+            }
+            """
+        )
+
+        engine.loadScript("bg1", "bg.mrc", src)
+        engine.executePublicAlias(1L, "#bangladesh", "start_bg", "")
+
+        assertTrue(
+            "Expected __ban_unban timer registered, got ${engine.getActiveTimerNames()}",
+            engine.getActiveTimerNames().any { it.startsWith("__ban_unban_") },
+        )
+        assertTrue(
+            "Expected __play timer registered, got ${engine.getActiveTimerNames()}",
+            engine.getActiveTimerNames().any { it.startsWith("__play_") },
+        )
+
+        // Unload immediately before timers fire
+        engine.unloadScript("bg1")
+        assertTrue(
+            "Expected all script timers cleared on unload, got ${engine.getActiveTimerNames()}",
+            engine.getActiveTimerNames().isEmpty(),
+        )
+
+        advanceTimeBy(10_000.milliseconds)
+        runCurrent()
+
+        assertTrue(
+            "Unban MODE -b must not fire after script unload: ${bridge.sentRaw}",
+            bridge.sentRaw.none { it.second.contains("MODE #bangladesh -b") },
+        )
+        assertTrue(
+            "/play lines must not fire after script unload: ${bridge.sentRaw}",
+            bridge.sentRaw.none { it.second.contains("line1") || it.second.contains("line2") },
+        )
     }
 }

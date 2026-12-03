@@ -120,4 +120,41 @@ class GitHubUpdateManagerTest {
         assertEquals("256 KB", GitHubReleaseParser.formatByteSize(256L * 1024L))
         assertEquals("18.5 MB", GitHubReleaseParser.formatByteSize((18.5 * 1024 * 1024).toLong()))
     }
+
+    @Test
+    fun httpsValidation_allowsHttpsAndRejectsHttpRedirects() {
+        val base = GitHubUpdateManager.validateHttpsUrl("https://github.com/sakfi/ViLLaiN-irc/releases/latest")
+        assertEquals("https", base.protocol)
+
+        val httpsRedirect = GitHubUpdateManager.resolveAndValidateHttpsRedirect(
+            base,
+            "https://objects.githubusercontent.com/release.apk",
+        )
+        assertEquals("https", httpsRedirect.protocol)
+
+        val relativeRedirect = GitHubUpdateManager.resolveAndValidateHttpsRedirect(
+            base,
+            "/sakfi/ViLLaiN-irc/releases/download/v1.0.1/app.apk",
+        )
+        assertEquals("https", relativeRedirect.protocol)
+
+        var httpUrlBlocked = false
+        try {
+            GitHubUpdateManager.validateHttpsUrl("http://github.com/sakfi/ViLLaiN-irc")
+        } catch (_: java.io.IOException) {
+            httpUrlBlocked = true
+        }
+        assertTrue("Expected http:// update URL to be blocked", httpUrlBlocked)
+
+        var httpRedirectBlocked = false
+        try {
+            GitHubUpdateManager.resolveAndValidateHttpsRedirect(
+                base,
+                "http://evil.example.com/fake.apk",
+            )
+        } catch (_: java.io.IOException) {
+            httpRedirectBlocked = true
+        }
+        assertTrue("Expected http:// redirect to be blocked", httpRedirectBlocked)
+    }
 }

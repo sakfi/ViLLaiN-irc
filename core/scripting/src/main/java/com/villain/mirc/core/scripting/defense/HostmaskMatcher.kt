@@ -7,21 +7,35 @@ object HostmaskMatcher {
     private val hex8Regex = Regex("\\b([0-9A-Fa-f]{8})\\b")
 
     fun matchesWildcard(value: String, wildcardMask: String): Boolean {
-        val regexPattern = buildString {
-            append('^')
-            for (c in wildcardMask) {
-                when (c) {
-                    '*' -> append(".*")
-                    '?' -> append('.')
-                    '.', '+', '(', ')', '[', ']', '{', '}', '^', '$', '|', '\\' -> {
-                        append('\\').append(c)
-                    }
-                    else -> append(c)
-                }
+        var p = 0
+        var t = 0
+        var starIdx = -1
+        var matchIdx = 0
+
+        while (t < value.length) {
+            if (p < wildcardMask.length &&
+                (wildcardMask[p] == '?' || wildcardMask[p].equals(value[t], ignoreCase = true))
+            ) {
+                p++
+                t++
+            } else if (p < wildcardMask.length && wildcardMask[p] == '*') {
+                starIdx = p
+                matchIdx = t
+                p++
+            } else if (starIdx != -1) {
+                p = starIdx + 1
+                matchIdx++
+                t = matchIdx
+            } else {
+                return false
             }
-            append('$')
         }
-        return Regex(regexPattern, RegexOption.IGNORE_CASE).matches(value)
+
+        while (p < wildcardMask.length && wildcardMask[p] == '*') {
+            p++
+        }
+
+        return p == wildcardMask.length
     }
 
     /**

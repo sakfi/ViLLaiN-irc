@@ -41,7 +41,11 @@ class DccMediaStoreInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val storage = MediaStoreDccStorage(context)
         val bus = IrcEventBus()
-        val manager = DccTransferManager(bus, IrcConnectionManager(bus, IrcStateTracker()))
+        val manager = DccTransferManager(
+            bus,
+            IrcConnectionManager(bus, IrcStateTracker()),
+            allowPrivateAddresses = true,
+        )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         val uniqueName = "villain_m5_verify_${System.currentTimeMillis()}.txt"

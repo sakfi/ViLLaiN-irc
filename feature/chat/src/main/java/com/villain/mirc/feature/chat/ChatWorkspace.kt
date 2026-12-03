@@ -1,5 +1,7 @@
 package com.villain.mirc.feature.chat
 
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -21,6 +24,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,9 +36,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.villain.mirc.core.formatting.MircFormatter
+import kotlinx.coroutines.launch
 
 @Composable
 fun ChatWorkspace(
@@ -199,6 +208,7 @@ private fun BufferFeedPane(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val themeBg = MaterialTheme.colorScheme.background
     val isLightTheme = themeBg.luminance() > 0.5f
     val onDarkScrim = displaySettings.hasDarkWallpaperScrim && isLightTheme
@@ -214,9 +224,46 @@ private fun BufferFeedPane(
     val msgFontSize = displaySettings.fontSizeSp.coerceIn(10, 22).sp
     val tsFontSize = (displaySettings.fontSizeSp - 2).coerceIn(9, 18).sp
 
-    LaunchedEffect(buffer.name, messages.lastOrNull()?.id) {
+    val isNearBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total == 0) {
+                true
+            } else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= (total - 3).coerceAtLeast(0)
+            }
+        }
+    }
+
+    var unreadWhileScrolledUp by remember(buffer.name) { mutableIntStateOf(0) }
+    var lastSeenTailId by remember(buffer.name) { mutableStateOf(messages.lastOrNull()?.id) }
+
+    // Scroll to the latest line when switching buffers.
+    LaunchedEffect(buffer.name) {
+        unreadWhileScrolledUp = 0
+        lastSeenTailId = messages.lastOrNull()?.id
         if (messages.isNotEmpty()) {
             listState.scrollToItem(messages.lastIndex)
+        }
+    }
+
+    // Clear scrolled-up unread badge as soon as the user returns near the bottom.
+    LaunchedEffect(isNearBottom) {
+        if (isNearBottom) {
+            unreadWhileScrolledUp = 0
+        }
+    }
+
+    // Auto-scroll only when the user is already near the bottom; otherwise preserve scroll position.
+    val latestMessageId = messages.lastOrNull()?.id
+    LaunchedEffect(latestMessageId) {
+        if (latestMessageId == null || latestMessageId == lastSeenTailId) return@LaunchedEffect
+        lastSeenTailId = latestMessageId
+        if (isNearBottom) {
+            listState.scrollToItem(messages.lastIndex)
+        } else {
+            unreadWhileScrolledUp += 1
         }
     }
 
@@ -265,11 +312,12 @@ private fun BufferFeedPane(
                 )
             }
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(displaySettings.messageSpacingDp.dp),
-            ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(displaySettings.messageSpacingDp.dp),
+                ) {
                 itemsIndexed(messages, key = { _, item -> item.id }) { index, item ->
                     val ts = remember(item.timestampMillis, displaySettings.timestampFormat) {
                         ChatTextHelpers.formatTimestamp(item.timestampMillis, displaySettings.timestampFormat)
@@ -412,6 +460,44 @@ private fun BufferFeedPane(
                         }
                     }
                 }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isNearBottom,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(12.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            unreadWhileScrolledUp = 0
+                            scope.launch {
+                                if (messages.isNotEmpty()) {
+                                    listState.animateScrollToItem(messages.lastIndex)
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(20.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Jump to latest messages",
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (unreadWhileScrolledUp > 0) {
+                                "Jump to Latest ($unreadWhileScrolledUp)"
+                            } else {
+                                "Jump to Latest"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
             }
         }
     }
@@ -424,29 +510,31 @@ private fun resolveFontFamily(name: String): FontFamily = when (name.uppercase()
     else -> FontFamily.Default
 }
 
+private val DARK_NICK_PALETTE = listOf(
+    Color(0xFF00E5FF),
+    Color(0xFF80CBC4),
+    Color(0xFFFFAB91),
+    Color(0xFFCE93D8),
+    Color(0xFFA5D6A7),
+    Color(0xFFFFE082),
+    Color(0xFF90CAF9),
+    Color(0xFFF48FB1),
+)
+
+private val LIGHT_NICK_PALETTE = listOf(
+    Color(0xFF00579B),
+    Color(0xFF00695C),
+    Color(0xFFBF360C),
+    Color(0xFF6A1B9A),
+    Color(0xFF2E7D32),
+    Color(0xFF9E5A00),
+    Color(0xFF1565C0),
+    Color(0xFFAD1457),
+)
+
 private fun nickColorFor(nick: String, isLightTheme: Boolean, fallback: Color): Color {
     if (nick.isBlank()) return fallback
-    val darkPalette = listOf(
-        Color(0xFF00E5FF),
-        Color(0xFF80CBC4),
-        Color(0xFFFFAB91),
-        Color(0xFFCE93D8),
-        Color(0xFFA5D6A7),
-        Color(0xFFFFE082),
-        Color(0xFF90CAF9),
-        Color(0xFFF48FB1),
-    )
-    val lightPalette = listOf(
-        Color(0xFF00579B),
-        Color(0xFF00695C),
-        Color(0xFFBF360C),
-        Color(0xFF6A1B9A),
-        Color(0xFF2E7D32),
-        Color(0xFF9E5A00),
-        Color(0xFF1565C0),
-        Color(0xFFAD1457),
-    )
-    val palette = if (isLightTheme) lightPalette else darkPalette
+    val palette = if (isLightTheme) LIGHT_NICK_PALETTE else DARK_NICK_PALETTE
     val idx = (nick.lowercase().hashCode() and 0x7FFFFFFF) % palette.size
     return palette[idx]
 }

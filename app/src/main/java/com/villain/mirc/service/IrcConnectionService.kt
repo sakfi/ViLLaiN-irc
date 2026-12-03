@@ -35,24 +35,29 @@ import com.villain.mirc.core.scripting.DefenseCoordinator
 import com.villain.mirc.core.storage.db.DefaultServerPresets
 import com.villain.mirc.core.storage.db.dao.ServerDao
 import com.villain.mirc.core.storage.db.entity.ChatMessageEntity
+import com.villain.mirc.core.storage.db.entity.ServerEntity
 import com.villain.mirc.core.storage.logging.BatchedMessageLogger
 import com.villain.mirc.core.storage.prefs.AppPreferences
 import com.villain.mirc.core.storage.prefs.UserPreferencesSnapshot
 import com.villain.mirc.core.storage.security.CredentialVault
+import com.villain.mirc.di.ApplicationScope
 import com.villain.mirc.feature.chat.ChatTextHelpers
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
+import kotlin.time.Duration.Companion.milliseconds
 
 @AndroidEntryPoint
 class IrcConnectionService : Service() {
@@ -66,6 +71,7 @@ class IrcConnectionService : Service() {
     @Inject lateinit var defenseCoordinator: DefenseCoordinator
     @Inject lateinit var dccTransferManager: DccTransferManager
     @Inject lateinit var appPreferences: AppPreferences
+    @Inject @ApplicationScope lateinit var applicationScope: CoroutineScope
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connectivityManager: ConnectivityManager? = null
@@ -73,6 +79,12 @@ class IrcConnectionService : Service() {
     private val lastActiveNetwork = AtomicReference<Network?>(null)
     private val isStopping = AtomicBoolean(false)
     private val alertNotificationSeq = AtomicInteger(2000)
+
+    private val wakeLockLock = Any()
+    private var reconnectWakeLock: PowerManager.WakeLock? = null
+
+    @Volatile
+    private var latestStartId: Int = -1
 
     @Volatile
     private var latestPrefs: UserPreferencesSnapshot = UserPreferencesSnapshot()
@@ -98,75 +110,73 @@ class IrcConnectionService : Service() {
             appPreferences.preferencesFlow.collect { latestPrefs = it }
         }
 
-        batchedMessageLogger.start(serviceScope)
+        batchedMessageLogger.start(applicationScope)
         defenseCoordinator.start(serviceScope)
-        dccTransferManager.start(serviceScope)
+        dccTransferManager.start(applicationScope)
         observeEventsForLoggingAndAlerts()
         observeStateForNotification()
         registerNetworkHandoffCallback()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         when (intent?.action) {
+            null -> {
+                // System restarted START_STICKY service after process death: either restore configured
+                // auto-connect servers or shut down cleanly without leaving a zombie "Disconnected" notification.
+                serviceScope.launch {
+                    val prefs = runCatching { appPreferences.preferencesFlow.first() }.getOrDefault(latestPrefs)
+                    latestPrefs = prefs
+                    if (connectionManager.hasActiveClients()) return@launch
+
+                    val restored = if (prefs.keepConnectionAlive && prefs.autoReconnectEnabled) {
+                        val allServers = runCatching { serverDao.getAll() }.getOrDefault(emptyList())
+                        val targets = allServers.filter { it.autoConnect }.ifEmpty {
+                            if (prefs.autoConnectOnStartup) {
+                                listOfNotNull(allServers.firstOrNull { it.isDefault } ?: allServers.firstOrNull())
+                            } else {
+                                emptyList()
+                            }
+                        }
+                        if (targets.isNotEmpty()) {
+                            isStopping.set(false)
+                            acquireBriefWakeLock()
+                            for (entity in targets) {
+                                connectServerEntity(entity, prefs)
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+
+                    if (!restored) {
+                        Log.i(TAG, "START_STICKY restart with null intent and no auto-connect targets; stopping cleanly.")
+                        stopForegroundAndSelfIfIdle(startId)
+                    }
+                }
+            }
             ACTION_CONNECT -> {
                 isStopping.set(false)
                 val serverId = intent.getLongExtra(EXTRA_SERVER_ID, -1L)
                 if (serverId > 0L) {
+                    acquireBriefWakeLock()
                     serviceScope.launch {
                         val prefs = runCatching { appPreferences.preferencesFlow.first() }.getOrDefault(latestPrefs)
                         latestPrefs = prefs
-                        val entity = serverDao.getAll().firstOrNull { it.id == serverId } ?: return@launch
-                        val networkKeyPrefix = "${entity.network.trim().lowercase()}|"
-                        val configuredAutoJoin = AutoJoinParser.parseEntries(entity.autoJoinChannels)
-                        val bookmarkedAutoJoin = prefs.bookmarkedChannels
-                            .asSequence()
-                            .filter { it.startsWith(networkKeyPrefix) }
-                            .filterNot { it in prefs.blacklistedChannels }
-                            .map { it.substringAfter('|') }
-                            .filter { it.startsWith("#") || it.startsWith("&") }
-                            .toList()
-                        val mergedAutoJoin = AutoJoinParser.parseEntries(
-                            configuredAutoJoin.map { it.toDisplayString() } + bookmarkedAutoJoin
-                        )
-                            .filterNot { entry ->
-                                UserPreferencesSnapshot.channelKey(entity.network, entry.channel) in prefs.blacklistedChannels
-                            }
-                            .map { it.toDisplayString() }
-
-                        val resolvedFallbackPorts = entity.resolvedFallbackPorts().let { ports ->
-                            if (entity.host.equals(DefaultServerPresets.BDCHAT_HOST, ignoreCase = true) && ports.size <= 1) {
-                                (ports + DefaultServerPresets.BDCHAT_FALLBACK_PORTS).distinct()
-                            } else {
-                                ports
-                            }
+                        val entity = serverDao.getAll().firstOrNull { it.id == serverId }
+                        if (entity != null) {
+                            connectServerEntity(entity, prefs)
+                        } else {
+                            releaseWakeLockIfNoPendingConnections()
+                            stopForegroundAndSelfIfIdle(startId)
                         }
-
-                        val config = IrcServerConfig(
-                            serverId = entity.id,
-                            name = entity.name,
-                            network = entity.network,
-                            host = entity.host,
-                            port = entity.port,
-                            useTls = entity.useTls,
-                            nick = entity.nick.ifBlank { prefs.defaultNick },
-                            altNick = entity.altNick.ifBlank { prefs.defaultAltNick },
-                            ident = entity.ident.ifBlank { prefs.defaultIdent },
-                            realName = entity.realName.ifBlank { prefs.defaultRealName },
-                            fallbackPorts = resolvedFallbackPorts,
-                            autoJoinChannels = mergedAutoJoin,
-                            autoIdentifyEnabled = entity.autoIdentifyEnabled,
-                            identifyMethod = IdentifyMethod.fromStoredName(entity.identifyMethod),
-                            identifyAccount = entity.identifyAccount,
-                            nickServService = entity.nickServService.ifBlank { "NickServ" },
-                            identifyDelayMs = entity.identifyDelayMs.coerceIn(0L, 10_000L),
-                            autoReconnect = prefs.autoReconnectEnabled,
-                            reconnectInitialDelayMs = prefs.autoReconnectDelaySec * 1_000L,
-                            lagPingIntervalMs = prefs.lagPingIntervalSec * 1_000L,
-                            autoRejoinOnKick = prefs.autoRejoinOnKick,
-                            ctcpVersionReply = prefs.ctcpVersionReply,
-                            quitMessage = prefs.quitMessage,
-                        )
-                        connectionManager.connect(serviceScope, config, credentialsProvider)
+                    }
+                } else {
+                    serviceScope.launch {
+                        stopForegroundAndSelfIfIdle(startId)
                     }
                 }
             }
@@ -179,19 +189,19 @@ class IrcConnectionService : Service() {
                     } else {
                         connectionManager.disconnectAll(quitMsg)
                     }
-                    if (!connectionManager.hasActiveClients()) {
-                        isStopping.set(true)
-                        batchedMessageLogger.flushNow()
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
-                        stopSelf()
-                    }
+                    stopForegroundAndSelfIfIdle(startId)
                 }
             }
             ACTION_RECONNECT_ALL -> {
                 isStopping.set(false)
-                acquireBriefWakeLock()
-                connectionManager.onNetworkChanged()
+                if (connectionManager.hasActiveClients()) {
+                    acquireBriefWakeLock()
+                    connectionManager.onNetworkChanged()
+                } else {
+                    serviceScope.launch {
+                        stopForegroundAndSelfIfIdle(startId)
+                    }
+                }
             }
         }
         return if (latestPrefs.keepConnectionAlive) START_STICKY else START_NOT_STICKY
@@ -202,18 +212,90 @@ class IrcConnectionService : Service() {
     override fun onDestroy() {
         isStopping.set(true)
         unregisterNetworkCallback()
-        dccTransferManager.stop()
+        releaseWakeLock()
         defenseCoordinator.stop()
-        batchedMessageLogger.stop()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
-        serviceScope.cancel()
-        val quitMsg = latestPrefs.quitMessage.ifBlank { "ViLLaiN Irc Android" }
-        CoroutineScope(Dispatchers.IO + NonCancellable).launch {
-            runCatching { connectionManager.disconnectAll(quitMsg) }
+        val quitMsg = latestPrefs.quitMessage.ifBlank { UserPreferencesSnapshot.DEFAULT_QUIT_MESSAGE }
+        // Send QUIT / disconnectAll cleanly while sockets are still active, with a brief bounded timeout
+        // before cancelling serviceScope. Do NOT stop @ApplicationScope singletons (dccTransferManager,
+        // batchedMessageLogger) since they outlive service restarts; flush pending logs asynchronously.
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(DESTROY_DISCONNECT_TIMEOUT_MS.milliseconds) {
+                runCatching { connectionManager.disconnectAll(quitMsg) }
+            }
+        }
+        applicationScope.launch {
             runCatching { batchedMessageLogger.flushNow() }
         }
+        serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private suspend fun connectServerEntity(entity: ServerEntity, prefs: UserPreferencesSnapshot) {
+        val networkKeyPrefix = "${entity.network.trim().lowercase()}|"
+        val configuredAutoJoin = AutoJoinParser.parseEntries(entity.autoJoinChannels)
+        val bookmarkedAutoJoin = prefs.bookmarkedChannels
+            .asSequence()
+            .filter { it.startsWith(networkKeyPrefix) }
+            .filterNot { it in prefs.blacklistedChannels }
+            .map { it.substringAfter('|') }
+            .filter { it.startsWith("#") || it.startsWith("&") }
+            .toList()
+        val mergedAutoJoin = AutoJoinParser.parseEntries(
+            configuredAutoJoin.map { it.toDisplayString() } + bookmarkedAutoJoin
+        )
+            .filterNot { entry ->
+                UserPreferencesSnapshot.channelKey(entity.network, entry.channel) in prefs.blacklistedChannels
+            }
+            .map { it.toDisplayString() }
+
+        val resolvedFallbackPorts = entity.resolvedFallbackPorts().let { ports ->
+            if (entity.host.equals(DefaultServerPresets.BDCHAT_HOST, ignoreCase = true) && ports.size <= 1) {
+                (ports + DefaultServerPresets.BDCHAT_FALLBACK_PORTS).distinct()
+            } else {
+                ports
+            }
+        }
+
+        val config = IrcServerConfig(
+            serverId = entity.id,
+            name = entity.name,
+            network = entity.network,
+            host = entity.host,
+            port = entity.port,
+            useTls = entity.useTls,
+            nick = entity.nick.ifBlank { prefs.defaultNick },
+            altNick = entity.altNick.ifBlank { prefs.defaultAltNick },
+            ident = entity.ident.ifBlank { prefs.defaultIdent },
+            realName = entity.realName.ifBlank { prefs.defaultRealName },
+            fallbackPorts = resolvedFallbackPorts,
+            autoJoinChannels = mergedAutoJoin,
+            autoIdentifyEnabled = entity.autoIdentifyEnabled,
+            identifyMethod = IdentifyMethod.fromStoredName(entity.identifyMethod),
+            identifyAccount = entity.identifyAccount,
+            nickServService = entity.nickServService.ifBlank { "NickServ" },
+            identifyDelayMs = entity.identifyDelayMs.coerceIn(0L, 10_000L),
+            autoReconnect = prefs.autoReconnectEnabled,
+            reconnectInitialDelayMs = prefs.autoReconnectDelaySec * 1_000L,
+            lagPingIntervalMs = prefs.lagPingIntervalSec * 1_000L,
+            autoRejoinOnKick = prefs.autoRejoinOnKick,
+            ctcpVersionReply = prefs.ctcpVersionReply,
+            quitMessage = prefs.quitMessage,
+        )
+        connectionManager.connect(serviceScope, config, credentialsProvider)
+    }
+
+    private suspend fun stopForegroundAndSelfIfIdle(startId: Int) {
+        if (connectionManager.hasActiveClients() || startId != latestStartId) return
+        batchedMessageLogger.flushNow()
+        // Re-check after suspending flush so a concurrent ACTION_CONNECT start intent is never killed mid-flight.
+        if (connectionManager.hasActiveClients() || startId != latestStartId) return
+        isStopping.set(true)
+        releaseWakeLock()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
+        stopSelf(startId)
     }
 
     private fun observeEventsForLoggingAndAlerts() {
@@ -226,14 +308,22 @@ class IrcConnectionService : Service() {
                         "Connecting server=${event.serverId} host=${event.host}:${event.port} tls=${event.useTls}",
                     )
                     is IrcEvent.Connected -> Log.i(TAG, "TCP/TLS connected server=${event.serverId} (${event.serverName})")
-                    is IrcEvent.Registered -> Log.i(
-                        TAG,
-                        "IRC registered server=${event.serverId} network=${event.networkName} nick=${event.currentNick}",
-                    )
-                    is IrcEvent.Disconnected -> Log.w(
-                        TAG,
-                        "Disconnected server=${event.serverId} reason=${event.reason} willReconnect=${event.willReconnect}",
-                    )
+                    is IrcEvent.Registered -> {
+                        Log.i(
+                            TAG,
+                            "IRC registered server=${event.serverId} network=${event.networkName} nick=${event.currentNick}",
+                        )
+                        releaseWakeLockIfNoPendingConnections()
+                    }
+                    is IrcEvent.Disconnected -> {
+                        Log.w(
+                            TAG,
+                            "Disconnected server=${event.serverId} reason=${event.reason} willReconnect=${event.willReconnect}",
+                        )
+                        if (!event.willReconnect) {
+                            releaseWakeLockIfNoPendingConnections()
+                        }
+                    }
                     is IrcEvent.SystemNotice -> Log.i(TAG, "SystemNotice server=${event.serverId}: ${event.text}")
                     is IrcEvent.PrivMsg -> maybePostAlertNotification(event, prefs)
                     else -> Unit
@@ -349,26 +439,41 @@ class IrcConnectionService : Service() {
         runCatching { nm.notify(alertNotificationSeq.incrementAndGet(), alert) }
     }
 
+    private data class NotificationStatusModel(
+        val activeNetworkCount: Int,
+        val summary: String,
+    )
+
     private fun observeStateForNotification() {
         serviceScope.launch {
-            stateTracker.servers.collectLatest { map ->
-                if (isStopping.get()) return@collectLatest
-                val registered = map.values.filter { it.status == ConnectionStatus.REGISTERED }
-                val connecting = map.values.filter {
-                    it.status == ConnectionStatus.CONNECTING || it.status == ConnectionStatus.CONNECTED
-                }
-                val summary = when {
-                    registered.isNotEmpty() -> {
-                        val first = registered.first()
-                        val lagText = first.lagMs?.let { " • ${it}ms" }.orEmpty()
-                        "Connected: ${first.networkName} (${first.currentNick})$lagText"
+            stateTracker.servers
+                .map { map ->
+                    val registered = map.values.filter { it.status == ConnectionStatus.REGISTERED }
+                    val connecting = map.values.filter {
+                        it.status == ConnectionStatus.CONNECTING || it.status == ConnectionStatus.CONNECTED
                     }
-                    connecting.isNotEmpty() -> "Connecting to ${connecting.first().networkName}..."
-                    else -> "Disconnected"
+                    val summary = when {
+                        registered.isNotEmpty() -> {
+                            val first = registered.first()
+                            val extraCount = registered.size - 1
+                            val extraSuffix = if (extraCount > 0) " (+$extraCount)" else ""
+                            val lagText = first.lagMs?.let { " • ${it}ms" }.orEmpty()
+                            "Connected: ${first.networkName} (${first.currentNick})$extraSuffix$lagText"
+                        }
+                        connecting.isNotEmpty() -> "Connecting to ${connecting.first().networkName}..."
+                        else -> "Disconnected"
+                    }
+                    NotificationStatusModel(
+                        activeNetworkCount = registered.size,
+                        summary = summary,
+                    )
                 }
-                val nm = getSystemService(NotificationManager::class.java)
-                runCatching { nm.notify(NOTIFICATION_ID, buildNotification(summary)) }
-            }
+                .distinctUntilChanged()
+                .collect { model ->
+                    if (isStopping.get()) return@collect
+                    val nm = getSystemService(NotificationManager::class.java)
+                    runCatching { nm.notify(NOTIFICATION_ID, buildNotification(model.summary)) }
+                }
         }
     }
 
@@ -380,6 +485,7 @@ class IrcConnectionService : Service() {
                 val previous = lastActiveNetwork.getAndSet(network)
                 if (previous == null || previous == network) return
                 if (!latestPrefs.reconnectOnNetworkHandoff) return
+                if (!connectionManager.hasActiveClients()) return
                 // Default network handoff (e.g. Wi-Fi <-> 5G) detected: recover sockets immediately
                 Log.i(TAG, "Default network handoff ($previous -> $network); reconnecting IRC sockets")
                 acquireBriefWakeLock()
@@ -400,10 +506,34 @@ class IrcConnectionService : Service() {
         lastActiveNetwork.set(null)
     }
 
-    private fun acquireBriefWakeLock() {
-        val pm = getSystemService(PowerManager::class.java) ?: return
-        val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ViLLaiNmIRC::HandoffReconnect")
-        wl.acquire(10_000L)
+    private fun acquireBriefWakeLock(timeoutMs: Long = WAKELOCK_TIMEOUT_MS) {
+        synchronized(wakeLockLock) {
+            val wl = reconnectWakeLock ?: run {
+                val pm = getSystemService(PowerManager::class.java) ?: return
+                pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ViLLaiNmIRC::HandoffReconnect").apply {
+                    setReferenceCounted(false)
+                }.also { reconnectWakeLock = it }
+            }
+            runCatching { wl.acquire(timeoutMs) }
+        }
+    }
+
+    private fun releaseWakeLockIfNoPendingConnections() {
+        val hasPending = stateTracker.servers.value.values.any {
+            it.status == ConnectionStatus.CONNECTING || it.status == ConnectionStatus.CONNECTED
+        }
+        if (!hasPending) {
+            releaseWakeLock()
+        }
+    }
+
+    private fun releaseWakeLock() {
+        synchronized(wakeLockLock) {
+            val wl = reconnectWakeLock ?: return
+            if (wl.isHeld) {
+                runCatching { wl.release() }
+            }
+        }
     }
 
     private fun startForegroundCompat(notification: Notification) {
@@ -477,6 +607,8 @@ class IrcConnectionService : Service() {
         private const val CHANNEL_ID = "irc_connection_channel"
         private const val ALERT_CHANNEL_ID = "irc_alerts_channel"
         private const val NOTIFICATION_ID = 1001
+        private const val WAKELOCK_TIMEOUT_MS = 10_000L
+        private const val DESTROY_DISCONNECT_TIMEOUT_MS = 1_000L
         const val ACTION_CONNECT = "com.villain.mirc.action.CONNECT"
         const val ACTION_DISCONNECT = "com.villain.mirc.action.DISCONNECT"
         const val ACTION_RECONNECT_ALL = "com.villain.mirc.action.RECONNECT_ALL"

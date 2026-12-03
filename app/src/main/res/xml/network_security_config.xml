@@ -2,7 +2,7 @@
 <network-security-config>
     <!--
         Android 17 (API 37) compliant Network Security Config.
-        Permits cleartext TCP fallback for legacy IRC servers (ports 6667/7000)
+        Permits cleartext TCP fallback for legacy IRC servers (ports 6667/7000/9000)
         and trusts system + user-installed CAs for IRC TLS (port 6697).
     -->
     <base-config cleartextTrafficPermitted="true">
@@ -11,4 +11,16 @@
             <certificates src="user" />
         </trust-anchors>
     </base-config>
+
+    <!--
+        Strictly enforce HTTPS and system-only CAs for GitHub update checks and APK downloads.
+    -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="false">api.github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
 </network-security-config>

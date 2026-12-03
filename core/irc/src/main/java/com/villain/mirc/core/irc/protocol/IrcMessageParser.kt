@@ -1,6 +1,13 @@
 package com.villain.mirc.core.irc.protocol
 
 import com.villain.mirc.core.irc.Hostmask
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readAvailable
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 
 data class ParsedIrcMessage(
     val tags: Map<String, String> = emptyMap(),
@@ -19,12 +26,102 @@ data class ParsedCtcp(
 )
 
 /**
+ * Buffered raw-byte IRC line reader that decodes valid UTF-8 strictly and falls back to
+ * Windows-1252 / ISO-8859-1 when legacy IRCds or clients emit non-UTF-8 bytes, preventing
+ * CharacterCodingException crashes in the socket read loop.
+ */
+class IrcLineReader(
+    private val channel: ByteReadChannel,
+    private val maxLineBytes: Int = DEFAULT_MAX_LINE_BYTES,
+) {
+    private val chunkBuffer = ByteArray(4096)
+    private var chunkPos = 0
+    private var chunkLimit = 0
+    private var eofReached = false
+
+    suspend fun readLine(): String? {
+        if (eofReached && chunkPos >= chunkLimit) return null
+
+        val lineOut = ByteArrayOutputStream(256)
+        var sawAnyByte = false
+        var overflowed = false
+
+        while (true) {
+            if (chunkPos >= chunkLimit) {
+                val read = channel.readAvailable(chunkBuffer, 0, chunkBuffer.size)
+                if (read <= 0) {
+                    eofReached = true
+                    break
+                }
+                chunkPos = 0
+                chunkLimit = read
+            }
+
+            while (chunkPos < chunkLimit) {
+                val b = chunkBuffer[chunkPos++]
+                sawAnyByte = true
+                if (b == LF_BYTE) {
+                    return decodeTrimmedBytes(lineOut.toByteArray())
+                }
+                if (!overflowed) {
+                    if (lineOut.size() < maxLineBytes) {
+                        lineOut.write(b.toInt() and 0xFF)
+                    } else {
+                        overflowed = true
+                    }
+                }
+            }
+        }
+
+        if (!sawAnyByte) return null
+        return decodeTrimmedBytes(lineOut.toByteArray())
+    }
+
+    private fun decodeTrimmedBytes(raw: ByteArray): String {
+        var end = raw.size
+        while (end > 0 && raw[end - 1] == CR_BYTE) {
+            end--
+        }
+        val trimmed = if (end == raw.size) raw else raw.copyOf(end)
+        return IrcMessageParser.decodeLineBytes(trimmed)
+    }
+
+    companion object {
+        const val DEFAULT_MAX_LINE_BYTES = 32_768
+        private const val LF_BYTE: Byte = '\n'.code.toByte()
+        private const val CR_BYTE: Byte = '\r'.code.toByte()
+    }
+}
+
+/**
  * Pure-Kotlin RFC 1459 / IRCv3 message parser and command builder.
  */
 object IrcMessageParser {
 
+    private val FALLBACK_LEGACY_CHARSET: Charset = runCatching {
+        Charset.forName("windows-1252")
+    }.getOrDefault(Charsets.ISO_8859_1)
+
+    /**
+     * Decodes a raw IRC wire line as strict UTF-8, falling back to Windows-1252 (superset of
+     * ISO-8859-1) when invalid UTF-8 sequences are encountered, and strips NUL (`\u0000`) bytes.
+     */
+    fun decodeLineBytes(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val decoded = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (_: CharacterCodingException) {
+            String(bytes, FALLBACK_LEGACY_CHARSET)
+        }
+        return decoded.replace("\u0000", "")
+    }
+
     fun parse(rawLine: String): ParsedIrcMessage? {
-        var line = rawLine.trimEnd('\r', '\n')
+        val line = rawLine.trimEnd('\r', '\n').replace("\u0000", "")
         if (line.isBlank()) return null
 
         var idx = 0
@@ -139,6 +236,10 @@ object IrcMessageParser {
 }
 
 object IrcCommandBuilder {
+    const val MAX_IRC_LINE_BYTES = 512
+    const val SASL_CHUNK_SIZE = 400
+    private const val CRLF_BYTES = 2
+
     fun capLs302() = "CAP LS 302"
     fun capReq(caps: Collection<String>) = "CAP REQ :${caps.joinToString(" ")}"
     fun capEnd() = "CAP END"
@@ -146,7 +247,28 @@ object IrcCommandBuilder {
         val safe = sanitize(password)
         return if (safe.contains(' ') || safe.startsWith(':')) "PASS :$safe" else "PASS $safe"
     }
-    fun authenticate(payload: String) = "AUTHENTICATE $payload"
+    fun authenticate(payload: String) = "AUTHENTICATE ${sanitize(payload)}"
+
+    /**
+     * Splits an IRCv3 SASL Base64 payload into 400-byte `AUTHENTICATE` frames, appending a
+     * trailing `AUTHENTICATE +` whenever the payload is empty or an exact multiple of 400 bytes.
+     */
+    fun authenticateChunks(payload: String): List<String> {
+        val safe = sanitize(payload)
+        if (safe.isEmpty()) return listOf("AUTHENTICATE +")
+        val lines = mutableListOf<String>()
+        var offset = 0
+        while (offset < safe.length) {
+            val end = (offset + SASL_CHUNK_SIZE).coerceAtMost(safe.length)
+            lines.add("AUTHENTICATE ${safe.substring(offset, end)}")
+            offset = end
+        }
+        if (safe.length % SASL_CHUNK_SIZE == 0) {
+            lines.add("AUTHENTICATE +")
+        }
+        return lines
+    }
+
     fun nick(nick: String) = "NICK ${sanitize(nick)}"
     fun user(ident: String, realName: String): String {
         val safeIdent = sanitize(ident).trim().replace(Regex("\\s+"), "_").ifBlank { "Vill_User" }
@@ -176,6 +298,120 @@ object IrcCommandBuilder {
     }
     fun topic(channel: String, topic: String? = null): String =
         if (topic == null) "TOPIC ${sanitize(channel)}" else "TOPIC ${sanitize(channel)} :${sanitize(topic)}"
+
+    /**
+     * Splits an outgoing `PRIVMSG` across RFC 1459 512-byte wire frames (including `\r\n`),
+     * preserving UTF-8 codepoint boundaries and CTCP ACTION framing if present.
+     */
+    fun splitPrivMsg(
+        target: String,
+        text: String,
+        maxLineBytes: Int = MAX_IRC_LINE_BYTES,
+    ): List<String> = splitOutgoingLine(privMsg(target, text), maxLineBytes)
+
+    /**
+     * Splits an outgoing `TOPIC` across RFC 1459 512-byte wire frames (including `\r\n`).
+     */
+    fun splitTopic(
+        channel: String,
+        topic: String?,
+        maxLineBytes: Int = MAX_IRC_LINE_BYTES,
+    ): List<String> = splitOutgoingLine(topic(channel, topic), maxLineBytes)
+
+    /**
+     * Sanitizes an outgoing raw IRC line (stripping `\r`, `\n`, `\u0000`) and splits oversized
+     * `PRIVMSG` / `TOPIC` lines so every emitted wire frame fits within [maxLineBytes] bytes
+     * including the trailing `\r\n`.
+     */
+    fun splitOutgoingLine(
+        rawLine: String,
+        maxLineBytes: Int = MAX_IRC_LINE_BYTES,
+    ): List<String> {
+        val sanitized = sanitize(rawLine)
+        if (sanitized.isEmpty()) return emptyList()
+        val maxContentBytes = (maxLineBytes - CRLF_BYTES).coerceAtLeast(16)
+        if (sanitized.toByteArray(Charsets.UTF_8).size <= maxContentBytes) {
+            return listOf(sanitized)
+        }
+
+        val firstSpace = sanitized.indexOf(' ')
+        if (firstSpace <= 0) return listOf(sanitized)
+        val cmd = sanitized.substring(0, firstSpace)
+        if (!cmd.equals("PRIVMSG", ignoreCase = true) && !cmd.equals("TOPIC", ignoreCase = true)) {
+            return listOf(sanitized)
+        }
+
+        val afterCmd = sanitized.substring(firstSpace + 1).trimStart(' ')
+        val colonIdx = afterCmd.indexOf(" :")
+        if (colonIdx <= 0) return listOf(sanitized)
+
+        val target = afterCmd.substring(0, colonIdx)
+        val payload = afterCmd.substring(colonIdx + 2)
+        val isAction = cmd.equals("PRIVMSG", ignoreCase = true) &&
+            payload.startsWith("\u0001ACTION ") &&
+            payload.endsWith("\u0001") &&
+            payload.length >= 9
+
+        val prefix = if (isAction) "$cmd $target :\u0001ACTION " else "$cmd $target :"
+        val suffix = if (isAction) "\u0001" else ""
+        val body = if (isAction) payload.substring(8, payload.length - 1) else payload
+
+        val overheadBytes = prefix.toByteArray(Charsets.UTF_8).size + suffix.toByteArray(Charsets.UTF_8).size
+        val chunkBudget = (maxContentBytes - overheadBytes).coerceAtLeast(1)
+
+        return splitUtf8ByBytes(body, chunkBudget).map { chunk -> "$prefix$chunk$suffix" }
+    }
+
+    internal fun splitUtf8ByBytes(text: String, maxBytes: Int): List<String> {
+        if (text.isEmpty()) return listOf("")
+        val effectiveMax = maxBytes.coerceAtLeast(1)
+        val result = mutableListOf<String>()
+        var start = 0
+        val length = text.length
+
+        while (start < length) {
+            var idx = start
+            var bytesUsed = 0
+            var lastSpaceBreak = -1
+
+            while (idx < length) {
+                val cp = text.codePointAt(idx)
+                val charCount = Character.charCount(cp)
+                val cpBytes = utf8ByteLength(cp)
+
+                if (bytesUsed + cpBytes > effectiveMax) {
+                    if (idx == start) {
+                        // Even a single multi-byte code point exceeds budget; advance by one code point to avoid infinite loop.
+                        idx += charCount
+                    }
+                    break
+                }
+
+                bytesUsed += cpBytes
+                if (cp == ' '.code && bytesUsed > (effectiveMax * 3) / 4) {
+                    lastSpaceBreak = idx
+                }
+                idx += charCount
+            }
+
+            if (idx < length && lastSpaceBreak > start) {
+                result.add(text.substring(start, lastSpaceBreak))
+                start = lastSpaceBreak + 1
+            } else {
+                result.add(text.substring(start, idx))
+                start = idx
+            }
+        }
+        return result
+    }
+
+    private fun utf8ByteLength(codePoint: Int): Int = when {
+        codePoint <= 0x7F -> 1
+        codePoint <= 0x7FF -> 2
+        codePoint <= 0xFFFF -> 3
+        else -> 4
+    }
+
     fun whois(nick: String) = "WHOIS ${sanitize(nick)}"
     fun whowas(nick: String) = "WHOWAS ${sanitize(nick)}"
     fun monitor(add: Boolean, nick: String) = "MONITOR ${if (add) "+" else "-"} ${sanitize(nick)}"
@@ -216,6 +452,6 @@ object IrcCommandBuilder {
         if (reason.isBlank()) "AWAY" else "AWAY :${sanitize(reason)}"
     fun quit(reason: String = "ViLLaiN mIRC Android") = "QUIT :${sanitize(reason)}"
 
-    private fun sanitize(value: String): String =
-        value.replace("\r", "").replace("\n", "")
+    internal fun sanitize(value: String): String =
+        value.replace("\r", "").replace("\n", "").replace("\u0000", "")
 }

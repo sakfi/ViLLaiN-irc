@@ -6,10 +6,18 @@
   <meta name="theme-color" content="#09090B" />
   <title>ViLLaiN Irc — Native Android IRCv3 Client for BDCHAT</title>
   <meta name="description" content="Download ViLLaiN Irc for Android — matte tactical Kotlin + Jetpack Compose IRCv3 client with BDCHAT smart port fallback (6667/7000/9000), #bangladesh auto-join, @UDS_Radar defense, and GitHub auto-updates." />
-  <meta property="og:title" content="ViLLaiN Irc — Native Android IRC Client" />
-  <meta property="og:description" content="Zero-config BDCHAT connectivity, smart port fallback, @UDS_Radar defense, and signed direct APK downloads." />
-  <meta property="og:image" content="logo.webp" />
-  <link rel="icon" type="image/webp" href="logo.webp" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://vircbd.vercel.app/" />
+  <meta property="og:site_name" content="ViLLaiN Irc" />
+  <meta property="og:title" content="ViLLaiN Irc — Native Android IRCv3 Client for BDCHAT" />
+  <meta property="og:description" content="Zero-config BDCHAT connectivity, smart port fallback (6667/7000/9000), @UDS_Radar channel defense, and signed direct APK downloads." />
+  <meta property="og:image" content="https://vircbd.vercel.app/logo.webp" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="ViLLaiN Irc — Native Android IRCv3 Client for BDCHAT" />
+  <meta name="twitter:description" content="Zero-config BDCHAT connectivity, smart port fallback, @UDS_Radar defense, and signed direct APK downloads." />
+  <meta name="twitter:image" content="https://vircbd.vercel.app/logo.webp" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 3L8 12v18c0 16.2 10.4 27.6 24 31 13.6-3.4 24-14.8 24-31V12L32 3z' fill='%2309090B' stroke='%23E11D48' stroke-width='3.5'/%3E%3Cpath d='M32 9L14 16v14c0 12.6 7.8 21.6 18 24.5 10.2-2.9 18-11.9 18-24.5V16L32 9z' fill='%23111114' stroke='%2352525B' stroke-width='1.5'/%3E%3Cpath d='M21 21l11 24 11-24h-6.2L32 32.5 27.2 21H21z' fill='%23E11D48'/%3E%3Cpath d='M25.5 21L32 35.5 38.5 21h-3.2L32 28.4 28.7 21h-3.2z' fill='%23FAFAFA'/%3E%3C/svg%3E" />
+  <link rel="alternate icon" type="image/webp" href="logo.webp" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
@@ -18,8 +26,8 @@
 <body>
   <div class="tactical-grid" aria-hidden="true"></div>
 
-  <!-- Sticky Matte Navbar -->
-  <header class="navbar">
+  <!-- Sticky Matte Navbar with Crimson Scroll-Progress Bar -->
+  <header class="navbar" id="navbar">
     <div class="container nav-inner">
       <a href="#" class="brand">
         <img src="logo.webp" alt="ViLLaiN Irc Logo" width="32" height="32" />
@@ -28,10 +36,10 @@
       </a>
 
       <nav class="nav-links" id="navLinks" aria-label="Primary">
-        <a href="#features">Features</a>
-        <a href="#demo">Live Feed</a>
-        <a href="#changelog">Changelog</a>
-        <a href="#install">Install Guide</a>
+        <a href="#features" data-spy="features">Features</a>
+        <a href="#demo" data-spy="demo">Live Demo</a>
+        <a href="#changelog" data-spy="changelog">Changelog</a>
+        <a href="#install" data-spy="install">Install Guide</a>
         <a href="https://github.com/sakfi/ViLLaiN-irc" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
 
@@ -42,11 +50,14 @@
         <button class="menu-toggle" id="menuToggle" aria-label="Toggle Menu" aria-expanded="false">☰</button>
       </div>
     </div>
+    <div class="scroll-progress-track" aria-hidden="true">
+      <div class="scroll-progress-bar" id="scrollProgressBar"></div>
+    </div>
   </header>
 
   <main>
-    <!-- Hero + Authentic mIRC Switchbar Live Simulator -->
-    <section class="hero">
+    <!-- Hero + Authentic mIRC Switchbar Procedural Live Simulator -->
+    <section class="hero" id="demo-section">
       <div class="container hero-grid">
         <div>
           <div class="eyebrow">
@@ -63,7 +74,7 @@
             <code>@UDS_Radar</code> channel defense, and signed GitHub auto-updates.
           </p>
 
-          <div class="hero-cta">
+          <div class="hero-cta" id="heroCta">
             <a id="heroDownloadBtn" class="btn btn-primary" href="https://github.com/sakfi/ViLLaiN-irc/releases">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
@@ -78,10 +89,20 @@
             </button>
           </div>
 
-          <div class="release-stats" aria-live="polite">
+          <div class="server-copy-row">
+            <button type="button" class="server-copy-btn" id="copyServerBtn" data-server="irc.bdchat.com:6667" title="Copy BDCHAT server address for mIRC / HexChat">
+              <span class="server-copy-bracket">[</span>
+              <code>irc.bdchat.com:6667</code>
+              <span class="server-copy-bracket">]</span>
+              <span class="server-copy-action" id="copyServerLabel">Copy</span>
+            </button>
+            <span class="server-copy-hint">Desktop mIRC / HexChat quick address</span>
+          </div>
+
+          <div class="release-stats" id="releaseStats" aria-live="polite">
             <div class="stat-box highlight">
               <span>Total Downloads</span>
-              <strong id="statTotalDownloads">Loading...</strong>
+              <strong id="statTotalDownloads" data-count-target="0">Loading...</strong>
             </div>
             <div class="stat-box">
               <span>Version</span>
@@ -89,7 +110,7 @@
             </div>
             <div class="stat-box">
               <span>APK Size</span>
-              <strong id="statSize">2.41 MB</strong>
+              <strong id="statSize">—</strong>
             </div>
             <div class="stat-box">
               <span>Latest Build</span>
@@ -98,45 +119,47 @@
           </div>
         </div>
 
-        <!-- Authentic mIRC Switchbar & Continuous Live BDCHAT Feed -->
-        <div class="mirc-window" id="demo">
-          <div class="mirc-switchbar">
-            <div class="switch-tabs" role="tablist">
-              <button type="button" class="switch-tab" data-tab="status" role="tab" aria-selected="false">[ Status ]</button>
-              <button type="button" class="switch-tab active" data-tab="channel" role="tab" aria-selected="true">[ #bangladesh ]</button>
+        <!-- Authentic mIRC Switchbar & Procedural Live BDCHAT Feed -->
+        <div class="mirc-window-parallax" id="heroParallaxWrap">
+          <div class="mirc-window reveal" id="demo" data-reveal-group="hero">
+            <div class="mirc-switchbar">
+              <div class="switch-tabs" role="tablist">
+                <button type="button" class="switch-tab" data-tab="status" role="tab" aria-selected="false">[ Status ]</button>
+                <button type="button" class="switch-tab active" data-tab="channel" role="tab" aria-selected="true">[ #bangladesh ]</button>
+              </div>
+              <div class="switch-controls">
+                <span class="latency-badge" id="simPortBadge">6667 • 28ms</span>
+                <button type="button" class="live-toggle" id="liveToggleBtn" aria-pressed="true">
+                  <span class="live-dot"></span>
+                  <span id="liveToggleLabel">LIVE</span>
+                </button>
+                <button type="button" class="ctrl-btn" id="replaySimBtn">Replay</button>
+              </div>
             </div>
-            <div class="switch-controls">
-              <span class="latency-badge" id="simPortBadge">6667 • 28ms</span>
-              <button type="button" class="live-toggle" id="liveToggleBtn" aria-pressed="true">
-                <span class="live-dot"></span>
-                <span id="liveToggleLabel">LIVE</span>
-              </button>
-              <button type="button" class="ctrl-btn" id="replaySimBtn">Replay</button>
+
+            <div class="terminal-stage">
+              <div class="terminal-watermark" aria-hidden="true">ViLLaiN SCRIPT</div>
+              <div class="terminal-body" id="simLog" role="log" aria-live="polite"></div>
             </div>
-          </div>
 
-          <div class="terminal-stage">
-            <div class="terminal-watermark" aria-hidden="true">ViLLaiN SCRIPT</div>
-            <div class="terminal-body" id="simLog" role="log" aria-live="polite"></div>
-          </div>
+            <div class="quick-cmds">
+              <button type="button" class="cmd-chip" data-cmd="/help">/help</button>
+              <button type="button" class="cmd-chip" id="whoisQuickChip" data-cmd="/whois Vill_User">/whois Vill_User</button>
+              <button type="button" class="cmd-chip" data-cmd="/port">/port</button>
+              <button type="button" class="cmd-chip" data-cmd="/clonescan">/clonescan</button>
+              <button type="button" class="cmd-chip" data-cmd="Salam everyone!">Say Hi</button>
+            </div>
 
-          <div class="quick-cmds">
-            <button type="button" class="cmd-chip" data-cmd="/help">/help</button>
-            <button type="button" class="cmd-chip" data-cmd="/whois Vill_User">/whois Vill_User</button>
-            <button type="button" class="cmd-chip" data-cmd="/port">/port</button>
-            <button type="button" class="cmd-chip" data-cmd="/clonescan">/clonescan</button>
-            <button type="button" class="cmd-chip" data-cmd="Salam everyone!">Say Hi</button>
+            <form class="terminal-input-row" id="simForm" autocomplete="off">
+              <input
+                id="simInput"
+                type="text"
+                placeholder="Type /help, /whois Vill_User, /port or chat in #bangladesh..."
+                aria-label="Simulated IRC command or message"
+              />
+              <button type="submit" class="btn btn-primary btn-sm">Send</button>
+            </form>
           </div>
-
-          <form class="terminal-input-row" id="simForm" autocomplete="off">
-            <input
-              id="simInput"
-              type="text"
-              placeholder="Type /help, /whois Vill_User, /port or chat in #bangladesh..."
-              aria-label="Simulated IRC command or message"
-            />
-            <button type="submit" class="btn btn-primary btn-sm">Send</button>
-          </form>
         </div>
       </div>
     </section>
@@ -144,7 +167,7 @@
     <!-- Tactical Feature Bento Grid -->
     <section id="features">
       <div class="container">
-        <div class="section-head">
+        <div class="section-head reveal">
           <div class="section-head-text">
             <div class="section-label">Core Capabilities</div>
             <h2>Engineered for Reliability on Mobile Networks</h2>
@@ -153,7 +176,7 @@
         </div>
 
         <div class="bento-grid">
-          <article class="bento-card span-7">
+          <article class="bento-card span-7 reveal" data-reveal-index="0">
             <div class="bento-top">
               <div class="bento-icon">01</div>
               <span class="bento-tag">AUTO FAILOVER</span>
@@ -175,7 +198,7 @@
             </div>
           </article>
 
-          <article class="bento-card span-5">
+          <article class="bento-card span-5 reveal" data-reveal-index="1">
             <div class="bento-top">
               <div class="bento-icon">02</div>
               <span class="bento-tag">ZERO-CONFIG</span>
@@ -192,7 +215,7 @@
             </div>
           </article>
 
-          <article class="bento-card span-4">
+          <article class="bento-card span-4 reveal" data-reveal-index="2">
             <div class="bento-top">
               <div class="bento-icon">03</div>
               <span class="bento-tag">AUTO-UPDATER</span>
@@ -203,7 +226,7 @@
             </p>
           </article>
 
-          <article class="bento-card span-4">
+          <article class="bento-card span-4 reveal" data-reveal-index="3">
             <div class="bento-top">
               <div class="bento-icon">04</div>
               <span class="bento-tag">SESSION CONTROL</span>
@@ -214,17 +237,62 @@
             </p>
           </article>
 
-          <article class="bento-card span-4">
+          <!-- Interactive @UDS_Radar Defense Card -->
+          <article class="bento-card span-4 reveal" data-reveal-index="4">
             <div class="bento-top">
               <div class="bento-icon">05</div>
               <span class="bento-tag">@UDS_RADAR + DCC</span>
             </div>
-            <h3>Active Defense &amp; Passive DCC</h3>
+            <h3>Active Channel Defense &amp; Passive DCC</h3>
             <p>
               Pure-Kotlin flood, invite, leetspeak profanity, and 8-hex token ban suite with <code>0–100</code> threat radar — plus CGNAT-safe Passive/Reverse DCC via <code>MediaStore</code>.
             </p>
-            <div class="threat-bar-wrap" aria-hidden="true">
-              <div class="threat-bar-fill"></div>
+            <div class="uds-demo-box" id="udsDemoBox" aria-live="polite">
+              <div class="uds-meter-head">
+                <span id="udsStatusLabel">IDLE • Flood guard armed</span>
+                <strong id="udsScoreValue">12 / 100</strong>
+              </div>
+              <div class="threat-bar-wrap" aria-hidden="true">
+                <div class="threat-bar-fill" id="udsThreatBar" style="width: 12%;"></div>
+              </div>
+              <div class="uds-log-line" id="udsLogLine">[UDS] IAL synced • 0 active clones in #bangladesh</div>
+            </div>
+            <div class="mini-demo-row">
+              <span id="udsActionNote">UltimateDefenseEngine ready</span>
+              <button type="button" class="ctrl-btn ctrl-btn-crimson" id="triggerUdsBtn">Test Flood / Clone Trigger</button>
+            </div>
+          </article>
+
+          <!-- Interactive mIRC Formatting & Surface Playground -->
+          <article class="bento-card span-12 reveal" data-reveal-index="5">
+            <div class="bento-top">
+              <div class="bento-icon">06</div>
+              <span class="bento-tag">CTRL+K FORMATTER &amp; SURFACES</span>
+            </div>
+            <div class="fmt-head-row">
+              <div>
+                <h3>mIRC Formatting &amp; Surface Playground</h3>
+                <p>Preview native <code>Ctrl+K</code> 99-color codes, bold, underline, and reverse tags rendered across <strong>OLED Carbon</strong> and <strong>Classic Slate</strong> chat surfaces.</p>
+              </div>
+              <div class="surface-toggle-group" role="group" aria-label="Chat surface theme">
+                <button type="button" class="surface-btn active" data-surface="oled" aria-pressed="true">OLED Carbon</button>
+                <button type="button" class="surface-btn" data-surface="slate" aria-pressed="false">Classic Slate</button>
+              </div>
+            </div>
+
+            <div class="fmt-presets" role="group" aria-label="Sample mIRC formatted lines">
+              <button type="button" class="cmd-chip active" data-fmt="op">Op Notice (Crimson + Bold)</button>
+              <button type="button" class="cmd-chip" data-fmt="welcome">BDCHAT Welcome (Emerald + Underline)</button>
+              <button type="button" class="cmd-chip" data-fmt="alert">Watchdog Alert (Amber + Reverse)</button>
+              <button type="button" class="cmd-chip" data-fmt="rainbow">Multi-Color mSL Script Line</button>
+            </div>
+
+            <div class="fmt-preview-stage surface-oled" id="fmtPreviewStage">
+              <div class="fmt-raw-row">
+                <span class="fmt-badge">RAW IRC</span>
+                <code id="fmtRawCode">^K04^B[@ViLLaiN]^B^K ^K00Welcome to ^U#bangladesh^U — BDCHAT Android ready.</code>
+              </div>
+              <div class="fmt-rendered-row" id="fmtRenderedLine" aria-live="polite"></div>
             </div>
           </article>
         </div>
@@ -234,7 +302,7 @@
     <!-- Live GitHub Releases & Expandable Changelog -->
     <section id="changelog">
       <div class="container">
-        <div class="section-head">
+        <div class="section-head reveal">
           <div class="section-head-text">
             <div class="section-label">Release History</div>
             <h2>Live GitHub Releases &amp; Changelog</h2>
@@ -243,7 +311,7 @@
           <div class="total-dl-badge" id="changelogTotalDownloads">Total Downloads: —</div>
         </div>
 
-        <div class="release-highlight">
+        <div class="release-highlight reveal" data-reveal-index="0">
           <div>
             <div class="section-label" style="margin-bottom:3px;">Latest Signed Build</div>
             <h3 id="bannerReleaseTitle">ViLLaiN Irc v1.0.5</h3>
@@ -260,18 +328,23 @@
       </div>
     </section>
 
-    <!-- Interactive 3-Step Android Installation Guide -->
+    <!-- Device-Aware Interactive 3-Step Android Installation Guide -->
     <section id="install">
       <div class="container">
-        <div class="section-head">
+        <div class="section-head reveal">
           <div class="section-head-text">
             <div class="section-label">Quick Setup</div>
             <h2>Install on Android in 3 Steps</h2>
             <p>Direct signed APK install — works on Android 9 through Android 17 (API 27–37).</p>
           </div>
+          <div class="device-tabs" role="tablist" aria-label="Android device skin">
+            <button type="button" class="device-tab active" data-device="stock" role="tab" aria-selected="true">Stock Android / Pixel</button>
+            <button type="button" class="device-tab" data-device="oneplus" role="tab" aria-selected="false">OnePlus (OxygenOS)</button>
+            <button type="button" class="device-tab" data-device="samsung" role="tab" aria-selected="false">Samsung (One UI)</button>
+          </div>
         </div>
 
-        <div class="install-shell">
+        <div class="install-shell reveal" data-reveal-index="0">
           <div class="step-tabs" role="tablist">
             <button type="button" class="step-tab active" data-step="0" role="tab" aria-selected="true">
               <span class="step-num">STEP 01</span>
@@ -291,7 +364,7 @@
             <div>
               <h3 id="stepTitle">1. Download the Signed Release APK</h3>
               <p id="stepDesc">
-                Tap the Download APK button on this page (or scan the QR code from your phone). The signed <code>ViLLaiN-Irc-release.apk</code> (~2.4 MB) saves directly to your Downloads folder.
+                Tap the Download APK button on this page (or scan the QR code from your phone). The signed <code>ViLLaiN-Irc-release.apk</code> saves directly to your Downloads folder.
               </p>
               <div class="step-nav">
                 <button type="button" class="btn btn-secondary btn-sm" id="prevStepBtn">← Previous</button>
@@ -301,7 +374,7 @@
             <div class="step-mockup" id="stepMockup">
               <div style="color:var(--crimson-hover);font-weight:700;margin-bottom:6px;">[Chrome / Files]</div>
               <div>Downloading ViLLaiN-Irc-v1.0.5-release.apk</div>
-              <div style="color:var(--emerald);margin-top:4px;">✓ 2.41 MB &bull; Signed &amp; Verified</div>
+              <div style="color:var(--emerald);margin-top:4px;">✓ Signed &amp; Verified via apksigner</div>
               <div style="color:var(--muted);margin-top:8px;">Tap file notification to open Android Package Installer.</div>
             </div>
           </div>
@@ -310,19 +383,31 @@
     </section>
   </main>
 
-  <footer>
+  <footer id="siteFooter">
     <div class="container footer-inner">
       <div>
         Built by <a href="https://github.com/sakfi" target="_blank" rel="noopener noreferrer">SakFi (ViLLaiN)</a>
         &middot; Open-source native Kotlin IRC client
       </div>
-      <div style="display:flex;gap:18px;flex-wrap:wrap;">
+      <div class="footer-links">
+        <a id="footerDownloadBtn" href="https://github.com/sakfi/ViLLaiN-irc/releases">Download APK</a>
         <a href="https://github.com/sakfi/ViLLaiN-irc" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
         <a href="https://github.com/sakfi/ViLLaiN-irc/releases" target="_blank" rel="noopener noreferrer">All Releases</a>
         <a href="#install">Install Guide</a>
       </div>
     </div>
   </footer>
+
+  <!-- Mobile Sticky Bottom Download Bar (< 768px) -->
+  <div class="mobile-sticky-bar" id="mobileStickyBar" aria-hidden="true">
+    <div class="mobile-sticky-meta">
+      <strong>ViLLaiN Irc</strong>
+      <span id="mobileStickyMeta">Signed Android APK</span>
+    </div>
+    <a id="mobileStickyDownloadBtn" class="btn btn-primary btn-sm" href="https://github.com/sakfi/ViLLaiN-irc/releases">
+      Download APK
+    </a>
+  </div>
 
   <!-- QR Code Download Modal -->
   <div class="modal-backdrop" id="qrModal" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle">
@@ -333,7 +418,7 @@
         Point your Android camera at this QR code to download the latest signed APK directly.
       </p>
       <div class="qr-frame">
-        <img id="qrImage" src="" alt="QR code for latest ViLLaiN Irc APK" width="200" height="200" />
+        <img id="qrImage" alt="QR code for latest ViLLaiN Irc APK" width="200" height="200" referrerpolicy="no-referrer" />
       </div>
       <div class="modal-url" id="qrUrlLabel">https://github.com/sakfi/ViLLaiN-irc/releases</div>
       <div style="display:flex;gap:8px;justify-content:center;">

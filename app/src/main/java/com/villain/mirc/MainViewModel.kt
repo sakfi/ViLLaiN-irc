@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.OpenableColumns
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.villain.mirc.core.formatting.MircFormatter
@@ -58,13 +59,16 @@ import com.villain.mirc.feature.chat.NickAction
 import com.villain.mirc.feature.chat.NickActionContext
 import com.villain.mirc.feature.chat.NickActionPayload
 import com.villain.mirc.feature.chat.ScriptMenuUiItem
+import com.villain.mirc.di.ApplicationScope
 import com.villain.mirc.service.IrcConnectionService
 import com.villain.mirc.service.MediaStoreDccStorage
 import com.villain.mirc.update.GitHubUpdateManager
 import com.villain.mirc.update.UpdateState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -91,6 +95,7 @@ data class ImportUiState(
 
 @HiltViewModel
 class MainViewModel @Inject constructor(
+    private val savedStateHandle: SavedStateHandle,
     @ApplicationContext private val appContext: Context,
     private val appPreferences: AppPreferences,
     private val serverDao: ServerDao,
@@ -112,10 +117,24 @@ class MainViewModel @Inject constructor(
     private val mslScriptRepository: MslScriptRepository,
     private val mslScriptEngine: MslScriptEngine,
     private val gitHubUpdateManager: GitHubUpdateManager,
+    @ApplicationScope private val applicationScope: CoroutineScope,
 ) : ViewModel() {
 
     private val localMsgId = AtomicLong(System.currentTimeMillis() * 1000L)
     private val autoConnectChecked = AtomicBoolean(false)
+    private var searchLogsJob: Job? = null
+
+    var pendingExportChannel: String?
+        get() = savedStateHandle[KEY_PENDING_EXPORT_CHANNEL]
+        set(value) {
+            savedStateHandle[KEY_PENDING_EXPORT_CHANNEL] = value
+        }
+
+    var pendingDccTargetNick: String?
+        get() = savedStateHandle[KEY_PENDING_DCC_TARGET_NICK]
+        set(value) {
+            savedStateHandle[KEY_PENDING_DCC_TARGET_NICK] = value
+        }
 
     val preferences: StateFlow<UserPreferencesSnapshot> = appPreferences.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPreferencesSnapshot())
@@ -224,7 +243,7 @@ class MainViewModel @Inject constructor(
     val showStartupUpdatePopup: StateFlow<Boolean> = _showStartupUpdatePopup.asStateFlow()
 
     init {
-        batchedMessageLogger.start(viewModelScope)
+        batchedMessageLogger.start(applicationScope)
         initializeMslEngine()
         observeServerSelection()
         initializeDefaultServersAndAutoConnect()
@@ -269,9 +288,9 @@ class MainViewModel @Inject constructor(
                 override fun loadAll(): Map<String, String> = mslScriptRepository.loadGlobalVariables()
                 override fun saveAll(vars: Map<String, String>) = mslScriptRepository.saveGlobalVariables(vars)
             },
-            timerScope = viewModelScope,
+            timerScope = applicationScope,
             onGroupStatesChanged = { scriptId, disabledGroups ->
-                viewModelScope.launch(Dispatchers.IO) {
+                applicationScope.launch(Dispatchers.IO) {
                     mslScriptRepository.updateDisabledGroups(scriptId, disabledGroups)
                 }
             },
@@ -684,7 +703,7 @@ class MainViewModel @Inject constructor(
                     val timedReq = aliasResult.timedBanRequest
                     if (timedReq != null) {
                         banManager.kickBanTimed(
-                            scope = viewModelScope,
+                            scope = applicationScope,
                             serverId = serverId,
                             channel = timedReq.channel,
                             nick = timedReq.nick,
@@ -1100,7 +1119,7 @@ class MainViewModel @Inject constructor(
                         ""
                     }
                     banManager.kickBanTimed(
-                        scope = viewModelScope,
+                        scope = applicationScope,
                         serverId = serverId,
                         channel = channel,
                         nick = cleanNick,
@@ -1116,7 +1135,7 @@ class MainViewModel @Inject constructor(
                         ""
                     }
                     banManager.kickBanTimed(
-                        scope = viewModelScope,
+                        scope = applicationScope,
                         serverId = serverId,
                         channel = channel,
                         nick = cleanNick,
@@ -1220,14 +1239,18 @@ class MainViewModel @Inject constructor(
     }
 
     fun searchLogs(query: String, channelFilter: String? = null) {
-        viewModelScope.launch {
-            val ftsQuery = buildFts4Query(query)
-            if (ftsQuery == null) {
-                _searchResults.value = emptyList()
-                return@launch
-            }
+        searchLogsJob?.cancel()
+        val ftsQuery = buildFts4Query(query)
+        if (ftsQuery == null) {
+            _searchResults.value = emptyList()
+            return
+        }
+        searchLogsJob = viewModelScope.launch {
+            delay(SEARCH_DEBOUNCE_MS)
             batchedMessageLogger.flushNow()
-            val hits = runCatching { chatMessageDao.searchFullText(ftsQuery) }.getOrDefault(emptyList())
+            val hits = withContext(Dispatchers.IO) {
+                runCatching { chatMessageDao.searchFullText(ftsQuery) }.getOrDefault(emptyList())
+            }
             val filtered = if (channelFilter.isNullOrBlank()) {
                 hits
             } else {
@@ -1306,7 +1329,7 @@ class MainViewModel @Inject constructor(
     }
 
     fun acceptDccDownload(transferId: Long) {
-        dccTransferManager.acceptDownload(viewModelScope, transferId) { fileName ->
+        dccTransferManager.acceptDownload(applicationScope, transferId) { fileName ->
             mediaStoreDccStorage.openDownloadStream(fileName)
         }
     }
@@ -1317,7 +1340,7 @@ class MainViewModel @Inject constructor(
 
     fun sendPassiveDccFile(targetNick: String, fileUri: Uri) {
         val serverId = activeServerId()
-        viewModelScope.launch(Dispatchers.IO) {
+        applicationScope.launch(Dispatchers.IO) {
             var displayName = "file.bin"
             var fileSize = 0L
             runCatching {
@@ -1342,7 +1365,7 @@ class MainViewModel @Inject constructor(
                 }.getOrDefault(0L)
             }
             dccTransferManager.initiatePassiveSend(
-                scope = viewModelScope,
+                scope = applicationScope,
                 serverId = serverId,
                 targetNick = targetNick,
                 fileName = displayName,
@@ -1628,9 +1651,11 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    fun getServerIdentifyPassword(serverId: Long): String {
+    suspend fun getServerIdentifyPassword(serverId: Long): String {
         if (serverId <= 0L) return ""
-        return runCatching { credentialVault.getServerIdentifyPassword(serverId).orEmpty() }.getOrDefault("")
+        return withContext(Dispatchers.IO) {
+            runCatching { credentialVault.getServerIdentifyPassword(serverId).orEmpty() }.getOrDefault("")
+        }
     }
 
     fun deleteServer(serverId: Long) {
@@ -1769,18 +1794,22 @@ class MainViewModel @Inject constructor(
     fun disconnectServer(serverId: Long) = IrcConnectionService.startDisconnect(appContext, serverId)
 
     /**
-     * Cleanly quits all active IRC connections, closes Ktor sockets, flushes pending logs,
-     * stops the foreground service and persistent notification, and invokes [onReadyToExit].
+     * Cleanly quits all active IRC connections, closes Ktor sockets, stops and flushes the
+     * batched message logger, stops the foreground service and persistent notification,
+     * and invokes [onReadyToExit].
      */
     fun shutdownAndExit(onReadyToExit: () -> Unit) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
+                val quitMsg = preferences.value.quitMessage.ifBlank {
+                    UserPreferencesSnapshot.DEFAULT_QUIT_MESSAGE
+                }
                 runCatching {
                     withTimeoutOrNull(1_500L) {
-                        ircConnectionManager.disconnectAll("ViLLaiN Irc Android")
+                        ircConnectionManager.disconnectAll(quitMsg)
                     }
                 }
-                runCatching { batchedMessageLogger.flushNow() }
+                runCatching { batchedMessageLogger.stop() }
                 IrcConnectionService.stopNow(appContext)
             }
             onReadyToExit()
@@ -1825,6 +1854,9 @@ class MainViewModel @Inject constructor(
         _activeBufferByServer.value[serverId].orEmpty()
 
     internal companion object {
+        private const val SEARCH_DEBOUNCE_MS = 250L
+        private const val KEY_PENDING_EXPORT_CHANNEL = "pending_export_channel"
+        private const val KEY_PENDING_DCC_TARGET_NICK = "pending_dcc_target_nick"
         private val FTS_TOKEN_REGEX = Regex("[\\p{L}\\p{N}_]+")
 
         fun buildFts4Query(raw: String): String? {

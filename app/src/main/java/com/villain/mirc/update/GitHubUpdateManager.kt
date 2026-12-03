@@ -11,9 +11,11 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -210,6 +212,7 @@ class GitHubUpdateManager @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val downloadMutex = Mutex()
 
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
@@ -222,7 +225,8 @@ class GitHubUpdateManager @Inject constructor(
             _state.value = UpdateState.Checking
         }
 
-        return withContext(ioDispatcher) {
+        return try {
+            withContext(ioDispatcher) {
             try {
                 val (code, body) = httpGetText(GitHubReleaseParser.LATEST_RELEASE_API_URL)
                 if (code == HttpURLConnection.HTTP_NOT_FOUND) {
@@ -292,98 +296,131 @@ class GitHubUpdateManager @Inject constructor(
                 next
             }
         }
+        } finally {
+            if (_state.value is UpdateState.Checking) {
+                _state.value = UpdateState.Idle
+            }
+        }
     }
 
     suspend fun downloadUpdate(update: UpdateState.UpdateAvailable): Uri? {
-        _state.value = UpdateState.Downloading(
-            latestVersion = update.latestVersion,
-            progressPercent = 0,
-            downloadedBytes = 0L,
-            totalBytes = update.apkSizeBytes,
-        )
+        if (!downloadMutex.tryLock()) {
+            return null
+        }
 
-        return withContext(ioDispatcher) {
-            try {
-                val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-                // Remove older cached APKs before writing the new update
-                updatesDir.listFiles()?.forEach { existing ->
-                    if (existing.isFile) runCatching { existing.delete() }
-                }
+        return try {
+            _state.value = UpdateState.Downloading(
+                latestVersion = update.latestVersion,
+                progressPercent = 0,
+                downloadedBytes = 0L,
+                totalBytes = update.apkSizeBytes,
+            )
 
-                val safeVersion = update.latestVersion.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                val targetFile = File(updatesDir, "ViLLaiN-Irc-$safeVersion.apk")
-                val partFile = File(updatesDir, "ViLLaiN-Irc-$safeVersion.apk.part")
-
-                val connection = openConnectionFollowingRedirects(
-                    urlString = update.apkUrl,
-                    acceptHeader = "application/octet-stream",
-                )
+            withContext(ioDispatcher) {
+                var partFile: File? = null
                 try {
-                    val responseCode = connection.responseCode
-                    if (responseCode !in 200..299) {
-                        throw IOException("Download failed with HTTP $responseCode")
+                    val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+                    // Remove older cached APKs before writing the new update
+                    updatesDir.listFiles()?.forEach { existing ->
+                        if (existing.isFile) runCatching { existing.delete() }
                     }
 
-                    val contentLength = connection.contentLengthLong.takeIf { it > 0L }
-                        ?: update.apkSizeBytes.takeIf { it > 0L }
-                        ?: -1L
+                    val safeVersion = update.latestVersion.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val targetFile = File(updatesDir, "ViLLaiN-Irc-$safeVersion.apk")
+                    val downloadPartFile = File(updatesDir, "ViLLaiN-Irc-$safeVersion.apk.part")
+                    partFile = downloadPartFile
 
-                    connection.inputStream.use { input ->
-                        FileOutputStream(partFile).use { output ->
-                            val buffer = ByteArray(16 * 1024)
-                            var totalRead = 0L
-                            var lastEmittedPct = -1
-                            var lastEmittedBytes = 0L
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                output.write(buffer, 0, read)
-                                totalRead += read
-                                val pct = if (contentLength > 0L) {
-                                    ((totalRead * 100L) / contentLength).toInt().coerceIn(0, 100)
-                                } else {
-                                    0
-                                }
-                                if (pct != lastEmittedPct || totalRead - lastEmittedBytes >= 131_072L) {
-                                    lastEmittedPct = pct
-                                    lastEmittedBytes = totalRead
-                                    _state.value = UpdateState.Downloading(
-                                        latestVersion = update.latestVersion,
-                                        progressPercent = pct,
-                                        downloadedBytes = totalRead,
-                                        totalBytes = contentLength,
-                                    )
-                                }
-                            }
-                            output.flush()
+                    val connection = openConnectionFollowingRedirects(
+                        urlString = update.apkUrl,
+                        acceptHeader = "application/octet-stream",
+                    )
+                    var totalRead = 0L
+                    val contentLength: Long
+                    try {
+                        val responseCode = connection.responseCode
+                        if (responseCode !in 200..299) {
+                            throw IOException("Download failed with HTTP $responseCode")
                         }
+
+                        contentLength = connection.contentLengthLong.takeIf { it > 0L }
+                            ?: update.apkSizeBytes.takeIf { it > 0L }
+                            ?: -1L
+
+                        connection.inputStream.use { input ->
+                            FileOutputStream(downloadPartFile).use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                var lastEmittedPct = -1
+                                var lastEmittedBytes = 0L
+                                while (true) {
+                                    coroutineContext.ensureActive()
+                                    val read = input.read(buffer)
+                                    if (read < 0) break
+                                    output.write(buffer, 0, read)
+                                    totalRead += read
+                                    val pct = if (contentLength > 0L) {
+                                        ((totalRead * 100L) / contentLength).toInt().coerceIn(0, 100)
+                                    } else {
+                                        0
+                                    }
+                                    if (pct != lastEmittedPct || totalRead - lastEmittedBytes >= 131_072L) {
+                                        lastEmittedPct = pct
+                                        lastEmittedBytes = totalRead
+                                        _state.value = UpdateState.Downloading(
+                                            latestVersion = update.latestVersion,
+                                            progressPercent = pct,
+                                            downloadedBytes = totalRead,
+                                            totalBytes = contentLength,
+                                        )
+                                    }
+                                }
+                                output.flush()
+                            }
+                        }
+                    } finally {
+                        connection.disconnect()
                     }
-                } finally {
-                    connection.disconnect()
-                }
 
-                if (targetFile.exists()) targetFile.delete()
-                if (!partFile.renameTo(targetFile)) {
-                    partFile.copyTo(targetFile, overwrite = true)
-                    partFile.delete()
-                }
+                    if (totalRead <= 0L) {
+                        runCatching { downloadPartFile.delete() }
+                        throw IOException("Downloaded APK is empty.")
+                    }
+                    if (contentLength > 0L && totalRead != contentLength) {
+                        runCatching { downloadPartFile.delete() }
+                        throw IOException(
+                            "Incomplete APK download ($totalRead of $contentLength bytes received). Please retry."
+                        )
+                    }
 
-                val apkUri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    targetFile,
-                )
-                _state.value = UpdateState.ReadyToInstall(
-                    latestVersion = update.latestVersion,
-                    apkUri = apkUri,
-                )
-                apkUri
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                _state.value = UpdateState.Error(e.message ?: "APK download failed")
-                null
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!downloadPartFile.renameTo(targetFile)) {
+                        downloadPartFile.copyTo(targetFile, overwrite = true)
+                        downloadPartFile.delete()
+                    }
+
+                    val apkUri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        targetFile,
+                    )
+                    _state.value = UpdateState.ReadyToInstall(
+                        latestVersion = update.latestVersion,
+                        apkUri = apkUri,
+                    )
+                    apkUri
+                } catch (ce: CancellationException) {
+                    partFile?.let { runCatching { it.delete() } }
+                    throw ce
+                } catch (e: Exception) {
+                    partFile?.let { runCatching { it.delete() } }
+                    _state.value = UpdateState.Error(e.message ?: "APK download failed")
+                    null
+                }
             }
+        } finally {
+            if (_state.value is UpdateState.Downloading) {
+                _state.value = UpdateState.Idle
+            }
+            downloadMutex.unlock()
         }
     }
 
@@ -426,10 +463,10 @@ class GitHubUpdateManager @Inject constructor(
         acceptHeader: String,
         maxRedirects: Int = 5,
     ): HttpURLConnection {
-        var currentUrl = urlString
+        var currentUrl = validateHttpsUrl(urlString)
         var redirects = 0
         while (true) {
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            val conn = (currentUrl.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 instanceFollowRedirects = false
                 connectTimeout = 15_000
@@ -441,13 +478,36 @@ class GitHubUpdateManager @Inject constructor(
             }
             val code = conn.responseCode
             val location = conn.getHeaderField("Location")
-            if (code in listOf(301, 302, 303, 307, 308) && !location.isNullOrBlank() && redirects < maxRedirects) {
+            if (code in REDIRECT_STATUS_CODES && !location.isNullOrBlank()) {
                 conn.disconnect()
-                currentUrl = URL(URL(currentUrl), location).toString()
+                if (redirects >= maxRedirects) {
+                    throw IOException("Too many redirects while contacting update server.")
+                }
+                currentUrl = resolveAndValidateHttpsRedirect(currentUrl, location)
                 redirects++
             } else {
                 return conn
             }
+        }
+    }
+
+    companion object {
+        private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
+
+        internal fun validateHttpsUrl(urlString: String): URL {
+            val parsed = URL(urlString)
+            if (!parsed.protocol.equals("https", ignoreCase = true)) {
+                throw IOException("Blocked non-HTTPS update URL (${parsed.protocol}://)")
+            }
+            return parsed
+        }
+
+        internal fun resolveAndValidateHttpsRedirect(baseUrl: URL, location: String): URL {
+            val resolved = URL(baseUrl, location)
+            if (!resolved.protocol.equals("https", ignoreCase = true)) {
+                throw IOException("Blocked non-HTTPS redirect during update (${resolved.protocol}://)")
+            }
+            return resolved
         }
     }
 }

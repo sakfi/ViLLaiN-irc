@@ -47,6 +47,7 @@ fun LogSearchSheet(
     onExportTodayLogs: () -> Unit,
     onDismiss: () -> Unit,
     initialChannelFilter: String? = null,
+    onExportChannelLogs: (channel: String) -> Unit = { onExportTodayLogs() },
 ) {
     var query by remember { mutableStateOf("") }
     var activeChannelFilter by remember(initialChannelFilter) { mutableStateOf(initialChannelFilter) }
@@ -118,7 +119,17 @@ fun LogSearchSheet(
                 )
             }
 
-            Button(onClick = onExportTodayLogs, modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = {
+                    val selectedChannel = activeChannelFilter?.trim()?.takeIf { it.isNotEmpty() }
+                    if (selectedChannel != null) {
+                        onExportChannelLogs(selectedChannel)
+                    } else {
+                        onExportTodayLogs()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Icon(Icons.Default.Download, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text(

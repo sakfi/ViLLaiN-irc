@@ -19,11 +19,14 @@ jobs:
   build-and-release:
     name: Build, Sign & Publish Release APK
     runs-on: ubuntu-latest
+    env:
+      TARGET_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || '' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ env.TARGET_TAG }}
           fetch-depth: 0
 
       - name: Set up JDK 17
@@ -40,17 +43,20 @@ jobs:
 
       - name: Resolve tag version and versionCode
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
           else
-            TAG="${GITHUB_REF_NAME}"
+            TAG="$GITHUB_REF_NAME"
           fi
           TAG_VERSION="${TAG#v}"
           BASE_VER="${TAG_VERSION%%-*}"
           IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE_VER"
           if [[ "$MAJOR" =~ ^[0-9]+$ ]] && [[ "$MINOR" =~ ^[0-9]+$ ]] && [[ "$PATCH" =~ ^[0-9]+$ ]]; then
-            VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+            VERSION_CODE=$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))
           else
             VERSION_CODE=$(git rev-list --count HEAD)
           fi

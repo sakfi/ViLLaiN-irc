@@ -2,6 +2,21 @@
 
 All notable changes to **ViLLaiN Irc Android** are documented in this file.
 
+## [v1.1.0] - 2026-12-03
+
+### Added
+- **IRCv3 & Networking Reliability:** Decoupled post-`JOIN` `WHO`/`MODE` queries, `KICK` auto-rejoin delays, and `autoJoinJob` from the socket read loop so `PING` heartbeats never stall; added multi-line `CAP LS 302` + `SASL` ordering, 512-byte RFC line splitting, 400-byte SASL chunking, Windows-1252/ISO-8859-1 fallback decoding, TLS handshake socket leak cleanup, atomic `IrcConnectionManager` lifecycle management, and immediate `forceReconnectNow()` backoff wakeup.
+- **Room v4 Database & Defense Scalability:** Added `MIGRATION_3_4` with `@Upsert` server persistence, cascading foreign keys, query indices (`timestampMillis`, `bannedAtMillis`, `score`), mIRC control-code stripping for clean FTS4 search, automatic log retention pruning (30 days / 50k rows), and TTL + capacity bounds across `UltimateDefenseEngine`, `BadNickAndPmBanEngine`, and `UltimateBanManager`.
+- **Official Website (`vircbd.vercel.app`) & CI/Release Hardening:** Redesigned in Tactical Carbon & Crimson with an unscripted procedural `#bangladesh` IRC simulator (`Vill_User`), interactive `@UDS_Radar` defense and mIRC formatting previews, device-aware Android install guide, dynamic APK size + cumulative Total Downloads counter, tactile scroll animations, mobile sticky download bar, and hardened `.github/workflows/release.yml` and `ci.yml`.
+
+### Changed
+- **Background Service & Battery Efficiency:** Bound `BatchedMessageLogger`, DCC transfers, mSL timers, and timed unbans to `@ApplicationScope`; replaced 300ms idle polling with event-driven batching and transient `SQLiteException` recovery; deduplicated foreground notification updates; and hardened `START_STICKY` restarts, idle shutdown races, and WAL-safe `QUIT` teardown.
+
+### Fixed & Hardened
+- **Security, DCC & UX Confirmations:** Hardened mSL sandbox path validation, `/raw` frame sanitization, `$str` output length caps, ReDoS-safe linear wildcard matching, DCC private/loopback SSRF blocking + atomic single-accept + upload ACK draining + idle timeouts, HTTPS-only `GitHubUpdateManager` verification, resilient `CredentialVault` Keystore recovery, smart chat auto-scroll with "Jump to Latest", and confirmation dialogs for kick/ban, server deletion, and vault wipes.
+
+---
+
 ## [v1.0.5] - 2026-12-02
 
 ### Added

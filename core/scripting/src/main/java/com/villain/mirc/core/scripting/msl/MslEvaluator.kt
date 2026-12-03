@@ -299,12 +299,17 @@ internal class MslEvaluator(
             "rand" -> {
                 val v1 = args.getOrNull(0).orEmpty()
                 val v2 = args.getOrNull(1).orEmpty()
-                val i1 = v1.toIntOrNull()
-                val i2 = v2.toIntOrNull()
+                val i1 = v1.toLongOrNull()
+                val i2 = v2.toLongOrNull()
                 if (i1 != null && i2 != null) {
                     val lo = minOf(i1, i2)
                     val hi = maxOf(i1, i2)
-                    Random.nextInt(lo, hi + 1).toString()
+                    when {
+                        lo == hi -> lo.toString()
+                        hi < Long.MAX_VALUE -> Random.nextLong(lo, hi + 1L).toString()
+                        lo > Long.MIN_VALUE -> (Random.nextLong(lo - 1L, hi) + 1L).toString()
+                        else -> Random.nextLong().toString()
+                    }
                 } else if (v1.length == 1 && v2.length == 1) {
                     val lo = minOf(v1[0].code, v2[0].code)
                     val hi = maxOf(v1[0].code, v2[0].code)
@@ -317,8 +322,27 @@ internal class MslEvaluator(
             "asc" -> args.getOrNull(0)?.firstOrNull()?.code?.toString() ?: "0"
             "str" -> {
                 val text = args.getOrNull(0).orEmpty()
-                val n = (args.getOrNull(1)?.toIntOrNull() ?: 0).coerceIn(0, 500)
-                text.repeat(n)
+                val n = (args.getOrNull(1)?.toIntOrNull() ?: 0).coerceAtLeast(0)
+                if (text.isEmpty() || n == 0) {
+                    ""
+                } else {
+                    val maxReps = MAX_STR_OUTPUT_LENGTH / text.length
+                    val targetLen = if (n > maxReps) {
+                        MAX_STR_OUTPUT_LENGTH
+                    } else {
+                        minOf(text.length * n, MAX_STR_OUTPUT_LENGTH)
+                    }
+                    buildString(targetLen) {
+                        var remaining = targetLen
+                        while (remaining >= text.length) {
+                            append(text)
+                            remaining -= text.length
+                        }
+                        if (remaining > 0) {
+                            append(text, 0, remaining)
+                        }
+                    }
+                }
             }
             "time" -> {
                 val fmt = args.getOrNull(0).orEmpty()
@@ -565,17 +589,12 @@ internal class MslEvaluator(
         return result
     }
 
-    private fun resolveSandboxedFile(rawPath: String): File? {
-        val cleaned = rawPath.trim().trim('"')
-        if (cleaned.isEmpty()) return null
-        val dir = resolveScriptDir().canonicalFile
-        val candidate = if (File(cleaned).isAbsolute) {
-            File(cleaned).canonicalFile
-        } else {
-            File(dir, cleaned).canonicalFile
-        }
-        return if (candidate.path.startsWith(dir.path)) candidate else null
-    }
+    private fun resolveSandboxedFile(rawPath: String): File? =
+        resolveSandboxedFile(
+            baseDir = resolveScriptDir(),
+            rawPath = rawPath,
+            allowBaseDir = true,
+        )
 
     private fun readSandboxedLine(args: List<String>): String {
         val file = resolveSandboxedFile(args.getOrNull(0).orEmpty()) ?: return ""
@@ -616,21 +635,66 @@ internal class MslEvaluator(
     }
 
     companion object {
+        internal fun resolveSandboxedFile(
+            baseDir: File,
+            rawPath: String,
+            allowBaseDir: Boolean = false,
+        ): File? {
+            val cleaned = rawPath.trim().trim('"')
+            if (cleaned.isEmpty() || cleaned.contains('\u0000')) return null
+            return runCatching {
+                val dir = baseDir.canonicalFile
+                val dirPath = dir.toPath().normalize()
+                val rawFile = File(cleaned)
+                val candidate = if (rawFile.isAbsolute) {
+                    rawFile.canonicalFile
+                } else {
+                    File(dir, cleaned).canonicalFile
+                }
+                val candidatePath = candidate.toPath().normalize()
+                val dirPrefix = if (dir.path.endsWith(File.separator)) {
+                    dir.path
+                } else {
+                    "${dir.path}${File.separator}"
+                }
+                val isBaseDir = candidatePath == dirPath
+                val withinSandbox = candidatePath.startsWith(dirPath) &&
+                    ((allowBaseDir && isBaseDir) || candidate.path.startsWith(dirPrefix))
+                if (withinSandbox) candidate else null
+            }.getOrNull()
+        }
+
         fun wildcardMatch(pattern: String, text: String, ignoreCase: Boolean = true): Boolean {
             if (pattern == "*") return true
-            val regexStr = buildString {
-                append('^')
-                for (ch in pattern) {
-                    when (ch) {
-                        '*' -> append(".*")
-                        '?' -> append('.')
-                        else -> append(Regex.escape(ch.toString()))
-                    }
+            var p = 0
+            var t = 0
+            var starIdx = -1
+            var matchIdx = 0
+
+            while (t < text.length) {
+                if (p < pattern.length &&
+                    (pattern[p] == '?' || pattern[p].equals(text[t], ignoreCase = ignoreCase))
+                ) {
+                    p++
+                    t++
+                } else if (p < pattern.length && pattern[p] == '*') {
+                    starIdx = p
+                    matchIdx = t
+                    p++
+                } else if (starIdx != -1) {
+                    p = starIdx + 1
+                    matchIdx++
+                    t = matchIdx
+                } else {
+                    return false
                 }
-                append('$')
             }
-            val options = if (ignoreCase) setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL) else setOf(RegexOption.DOT_MATCHES_ALL)
-            return Regex(regexStr, options).matches(text)
+
+            while (p < pattern.length && pattern[p] == '*') {
+                p++
+            }
+
+            return p == pattern.length
         }
 
         fun regexMatch(pattern: String, text: String): Boolean {
@@ -682,6 +746,8 @@ internal class MslEvaluator(
                 SimpleDateFormat("HH:mm:ss", Locale.US).format(date)
             }
         }
+
+        const val MAX_STR_OUTPUT_LENGTH: Int = 65_536
 
         /**
          * Safe pure-Kotlin recursive-descent arithmetic evaluator for `$calc(expr)`.

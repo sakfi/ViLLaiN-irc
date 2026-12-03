@@ -2,9 +2,11 @@ package com.villain.mirc.core.storage.prefs
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -12,12 +14,17 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private val Context.villainDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "villain_mirc_prefs"
+    name = "villain_mirc_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler(
+        produceNewData = { emptyPreferences() },
+    ),
 )
 
 enum class AppThemeMode {
@@ -266,7 +273,15 @@ class AppPreferences @Inject constructor(
         val DISMISSED_UPDATE_TAG = stringPreferencesKey("dismissed_update_tag")
     }
 
-    val preferencesFlow: Flow<UserPreferencesSnapshot> = context.villainDataStore.data.map { prefs ->
+    val preferencesFlow: Flow<UserPreferencesSnapshot> = context.villainDataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs ->
         val theme = prefs[Keys.THEME_MODE]?.let {
             runCatching { AppThemeMode.valueOf(it) }.getOrDefault(AppThemeMode.MONOCHROME_STATE)
         } ?: AppThemeMode.MONOCHROME_STATE

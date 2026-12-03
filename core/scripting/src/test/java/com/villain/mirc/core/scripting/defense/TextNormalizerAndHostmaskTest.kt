@@ -24,4 +24,18 @@ class TextNormalizerAndHostmaskTest {
         assertTrue(HostmaskMatcher.matchesWildcard(host, "*!*web@*.7CA8E599.IP"))
         assertFalse(HostmaskMatcher.isWhitelisted("Spammer", host, listOf("00000000", "OtherNick")))
     }
+
+    @Test
+    fun wildcardMatcherHandlesPathologicalInputWithoutBacktrackingHang() {
+        val pattern = "*a".repeat(30) + "*b"
+        val input = "a".repeat(2000) + "c"
+        val startNs = System.nanoTime()
+        assertFalse(HostmaskMatcher.matchesWildcard(input, pattern))
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue("Wildcard matcher took too long: ${elapsedMs}ms", elapsedMs < 500L)
+
+        assertTrue(HostmaskMatcher.matchesWildcard("Nick!user@host.net", "n?ck!*@*.NET"))
+        assertTrue(HostmaskMatcher.matchesWildcard("anything", "***"))
+        assertFalse(HostmaskMatcher.matchesWildcard("short", "short?"))
+    }
 }

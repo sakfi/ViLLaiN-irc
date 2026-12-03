@@ -5,6 +5,7 @@ import com.villain.mirc.core.irc.protocol.IrcCommandBuilder
 import com.villain.mirc.core.storage.db.dao.ModerationConfigDao
 import com.villain.mirc.core.storage.db.entity.BanLogEntity
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -100,20 +101,30 @@ class UltimateBanManager @Inject constructor(
         }
 
         if (durationSec > 0L) {
-            val timerJob = scope.launch {
-                delay(durationSec.seconds)
-                unbanNow(serverId, channel, banMask)
+            lateinit var timerJob: Job
+            timerJob = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    delay(durationSec.seconds)
+                    unbanNow(serverId, channel, banMask)
+                } finally {
+                    unbanTimers.remove(key, timerJob)
+                }
             }
-            unbanTimers[key] = timerJob
+            unbanTimers.put(key, timerJob)?.cancel()
+            timerJob.start()
         }
     }
 
     suspend fun unbanNow(serverId: Long, channel: String, mask: String) {
         val key = banKey(serverId, channel, mask)
         val currentJob = currentCoroutineContext()[Job]
-        val existingTimer = unbanTimers.remove(key)
+        val existingTimer = unbanTimers[key]
         if (existingTimer != null && existingTimer !== currentJob) {
-            existingTimer.cancel()
+            if (unbanTimers.remove(key, existingTimer)) {
+                existingTimer.cancel()
+            }
+        } else if (existingTimer === currentJob && currentJob != null) {
+            unbanTimers.remove(key, currentJob)
         }
 
         connectionManager.sendRaw(serverId, IrcCommandBuilder.mode(channel, "-b", listOf(mask)))
@@ -133,11 +144,28 @@ class UltimateBanManager @Inject constructor(
     fun exportBanLogsCsv(logs: List<BanLogEntity>): String = buildString {
         appendLine("timestamp,channel,nick,hostmask,reason,unban_at,unbanned")
         for (l in logs) {
-            val safeReason = l.reason.replace("\"", "\"\"")
-            appendLine("${l.bannedAtMillis},${l.channel},${l.nick},${l.hostmask},\"$safeReason\",${l.unbanAtMillis},${l.unbanned}")
+            val channel = escapeCsvField(l.channel)
+            val nick = escapeCsvField(l.nick)
+            val hostmask = escapeCsvField(l.hostmask)
+            val reason = escapeCsvField(l.reason)
+            appendLine("${l.bannedAtMillis},$channel,$nick,$hostmask,$reason,${l.unbanAtMillis},${l.unbanned}")
         }
+    }
+
+    private fun escapeCsvField(raw: String): String {
+        val trimmedLeadingSpaces = raw.trimStart(' ')
+        val needsFormulaGuard = raw.isNotEmpty() && (
+            raw[0] in FORMULA_PREFIX_CHARS ||
+                (trimmedLeadingSpaces.isNotEmpty() && trimmedLeadingSpaces[0] in FORMULA_PREFIX_CHARS)
+            )
+        val safe = if (needsFormulaGuard) "'$raw" else raw
+        return "\"${safe.replace("\"", "\"\"")}\""
     }
 
     private fun banKey(serverId: Long, channel: String, mask: String): String =
         "$serverId:${channel.lowercase()}:${mask.lowercase()}"
+
+    companion object {
+        private val FORMULA_PREFIX_CHARS = charArrayOf('=', '+', '-', '@', '\t', '\r')
+    }
 }

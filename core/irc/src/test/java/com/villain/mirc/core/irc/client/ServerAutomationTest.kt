@@ -367,6 +367,7 @@ class ServerAutomationTest {
             ":irc.bdchat.com 001 Vill_User :Welcome to BDCHAT IRC Network",
             sessionScope = this,
         )
+        runCurrent()
 
         assertEquals(listOf("JOIN #bangladesh"), sentLines)
     }
@@ -532,9 +533,271 @@ class ServerAutomationTest {
             ":happy.bdchat.com 001 Vill_User84 :Welcome to the BDCHAT IRC Network",
             sessionScope = this,
         )
+        runCurrent()
         assertEquals(0, client.currentPortIndexForTest)
         assertEquals("JOIN #bangladesh", sentLines.last())
 
         collectorJob.cancel()
+    }
+
+    @Test
+    fun multilineCapLs302_accumulatesAllLinesAndWaitsForAllAckedCapsIncludingSaslBeforeCapEnd() = runTest {
+        val eventBus = IrcEventBus()
+        val stateTracker = IrcStateTracker()
+        val sentLines = mutableListOf<String>()
+
+        val config = IrcServerConfig(
+            serverId = 30L,
+            name = "Libera",
+            network = "Libera.Chat",
+            host = "irc.libera.chat",
+            port = 6697,
+            useTls = true,
+            nick = "Vill_User",
+            altNick = "Vill_user2",
+            ident = "Vill_User",
+            realName = "ViLLaiN Irc Android",
+            autoIdentifyEnabled = true,
+            identifyMethod = IdentifyMethod.SASL_PLAIN,
+            identifyAccount = "VillAcct",
+        )
+        val creds = object : IrcCredentialsProvider {
+            override fun getSaslCredentials(network: String): Pair<String, String>? = null
+            override fun getNickServPassword(network: String, nick: String): String? = null
+            override fun getServerIdentifyPassword(serverId: Long): String = "LongSecretPassword123!"
+        }
+
+        val client = IrcConnectionClient(
+            config = config,
+            eventBus = eventBus,
+            stateTracker = stateTracker,
+            credentialsProvider = creds,
+            customLineSender = { line -> sentLines.add(line) },
+        )
+
+        // Continuation line 1 & 2 MUST NOT emit CAP REQ or CAP END yet
+        client.handleIncomingLineForTest(
+            ":irc.libera.chat CAP * LS * :multi-prefix extended-join batch",
+            sessionScope = this,
+        )
+        client.handleIncomingLineForTest(
+            ":irc.libera.chat CAP * LS * :away-notify account-notify",
+            sessionScope = this,
+        )
+        assertTrue("Must not send CAP REQ before final LS line", sentLines.isEmpty())
+
+        // Final LS line (no `*`) emits a single combined CAP REQ
+        client.handleIncomingLineForTest(
+            ":irc.libera.chat CAP * LS :sasl=PLAIN,EXTERNAL server-time",
+            sessionScope = this,
+        )
+        assertEquals(
+            listOf("CAP REQ :multi-prefix extended-join away-notify account-notify sasl server-time"),
+            sentLines,
+        )
+
+        // Split/partial ACK must NOT send CAP END or AUTHENTICATE prematurely
+        client.handleIncomingLineForTest(
+            ":irc.libera.chat CAP * ACK :multi-prefix extended-join away-notify",
+            sessionScope = this,
+        )
+        assertEquals(1, sentLines.size)
+
+        // Remaining ACK includes sasl -> starts SASL PLAIN, still no CAP END
+        client.handleIncomingLineForTest(
+            ":irc.libera.chat CAP * ACK :account-notify sasl server-time",
+            sessionScope = this,
+        )
+        assertEquals("AUTHENTICATE PLAIN", sentLines.last())
+        assertFalse(sentLines.contains("CAP END"))
+
+        // Server responds with AUTHENTICATE + -> client sends Base64 payload
+        client.handleIncomingLineForTest("AUTHENTICATE +", sessionScope = this)
+        assertFalse(sentLines.contains("CAP END"))
+
+        // 903 SASL success -> finally sends CAP END
+        client.handleIncomingLineForTest(":irc.libera.chat 903 Vill_User :SASL authentication successful", sessionScope = this)
+        assertEquals("CAP END", sentLines.last())
+    }
+
+    @Test
+    fun postJoinQueriesAndKickRejoinRunOffReadLoopWithoutBlockingPing() = runTest {
+        val eventBus = IrcEventBus()
+        val stateTracker = IrcStateTracker()
+        val sentLines = mutableListOf<String>()
+
+        val config = IrcServerConfig(
+            serverId = 31L,
+            name = "BDCHAT",
+            network = "BDCHAT",
+            host = "irc.bdchat.com",
+            port = 6667,
+            useTls = false,
+            nick = "Vill_User",
+            altNick = "Vill_user2",
+            ident = "Vill_User",
+            realName = "ViLLaiN Irc Android",
+            autoRejoinOnKick = true,
+        )
+        val creds = object : IrcCredentialsProvider {
+            override fun getSaslCredentials(network: String): Pair<String, String>? = null
+            override fun getNickServPassword(network: String, nick: String): String? = null
+        }
+
+        val client = IrcConnectionClient(
+            config = config,
+            eventBus = eventBus,
+            stateTracker = stateTracker,
+            credentialsProvider = creds,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            customLineSender = { line -> sentLines.add(line) },
+        )
+
+        // Self-JOIN schedules WHO/MODE/MODE+b asynchronously, so an immediate PING replies first
+        client.handleIncomingLineForTest(":Vill_User!u@h JOIN :#bangladesh", sessionScope = this)
+        client.handleIncomingLineForTest("PING :keepalive-token", sessionScope = this)
+        assertEquals("PONG keepalive-token", sentLines.first())
+
+        // Self-KICK schedules delayed JOIN asynchronously, so another immediate PING still replies immediately
+        client.handleIncomingLineForTest(":Op!u@h KICK #bangladesh Vill_User :bye", sessionScope = this)
+        client.handleIncomingLineForTest("PING :after-kick-token", sessionScope = this)
+        assertTrue(sentLines.contains("PONG after-kick-token"))
+
+        advanceTimeBy(1_600L)
+        advanceUntilIdle()
+        assertTrue(sentLines.contains("WHO #bangladesh"))
+        assertTrue(sentLines.contains("MODE #bangladesh"))
+        assertTrue(sentLines.contains("MODE #bangladesh +b"))
+        assertTrue(sentLines.contains("JOIN #bangladesh"))
+    }
+
+    @Test
+    fun forceReconnectNow_immediatelyInterruptsBackoffDelay() = runTest {
+        val eventBus = IrcEventBus()
+        val stateTracker = IrcStateTracker()
+        val attempts = mutableListOf<Int>()
+        val backoffStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        val config = IrcServerConfig(
+            serverId = 32L,
+            name = "BDCHAT",
+            network = "BDCHAT",
+            host = "irc.bdchat.com",
+            port = 6667,
+            useTls = false,
+            nick = "Vill_User",
+            altNick = "Vill_user2",
+            ident = "Vill_User",
+            realName = "ViLLaiN Irc Android",
+            autoReconnect = true,
+            reconnectInitialDelayMs = 30_000L,
+        )
+        val creds = object : IrcCredentialsProvider {
+            override fun getSaslCredentials(network: String): Pair<String, String>? = null
+            override fun getNickServPassword(network: String, nick: String): String? = null
+        }
+
+        lateinit var client: IrcConnectionClient
+        client = IrcConnectionClient(
+            config = config,
+            eventBus = eventBus,
+            stateTracker = stateTracker,
+            credentialsProvider = creds,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            customLineSender = {},
+            customSessionRunner = { port, _ ->
+                attempts.add(port)
+                if (attempts.size >= 2) {
+                    client.disconnect("done")
+                    IrcConnectionClient.SessionAttemptOutcome(registered = false)
+                } else {
+                    IrcConnectionClient.SessionAttemptOutcome(
+                        registered = false,
+                        error = java.io.IOException("network down"),
+                    )
+                }
+            },
+            delayFn = { ms ->
+                backoffStarted.complete(Unit)
+                kotlinx.coroutines.delay(ms)
+            },
+        )
+
+        client.connect(this)
+        runCurrent()
+        backoffStarted.await()
+        assertEquals(1, attempts.size)
+
+        // Advance only 100ms (nowhere near 30_000ms) and trigger forceReconnectNow()
+        advanceTimeBy(100L)
+        client.forceReconnectNow()
+        runCurrent()
+
+        assertEquals(2, attempts.size)
+        assertTrue("Expected reconnect far before 30s backoff", testScheduler.currentTime < 5_000L)
+    }
+
+    @Test
+    fun autoJoin_runsOffReadLoopWithoutIdentifyAndSwallowsIoExceptionWithoutKillingSessionScope() = runTest {
+        val eventBus = IrcEventBus()
+        val stateTracker = IrcStateTracker()
+        val sentLines = mutableListOf<String>()
+        var failJoin = false
+
+        val config = IrcServerConfig(
+            serverId = 41L,
+            name = "BDCHAT",
+            network = "BDCHAT",
+            host = "irc.bdchat.com",
+            port = 6667,
+            useTls = false,
+            nick = "Vill_User",
+            altNick = "Vill_user2",
+            ident = "Vill_User",
+            realName = "ViLLaiN Irc Android",
+            autoJoinChannels = listOf("#bangladesh", "#tech"),
+            autoIdentifyEnabled = false,
+            identifyDelayMs = 0L,
+        )
+        val creds = object : IrcCredentialsProvider {
+            override fun getSaslCredentials(network: String): Pair<String, String>? = null
+            override fun getNickServPassword(network: String, nick: String): String? = null
+        }
+
+        val client = IrcConnectionClient(
+            config = config,
+            eventBus = eventBus,
+            stateTracker = stateTracker,
+            credentialsProvider = creds,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            customLineSender = { line ->
+                if (failJoin && line.startsWith("JOIN ")) {
+                    throw java.io.IOException("Simulated socket reset during JOIN")
+                }
+                sentLines.add(line)
+            },
+        )
+
+        // 1. Even with !identifySent and delayMs == 0L, JOIN is dispatched asynchronously off the read loop
+        client.handleIncomingLineForTest(
+            ":irc.bdchat.com 001 Vill_User :Welcome to BDCHAT",
+            sessionScope = this,
+        )
+        assertTrue("JOIN should not block synchronously on socket read loop", sentLines.isEmpty())
+
+        runCurrent()
+        assertEquals(listOf("JOIN #bangladesh", "JOIN #tech"), sentLines)
+
+        // 2. If JOIN throws IOException, autoJoinJob absorbs it without cancelling sessionScope
+        failJoin = true
+        val childJob = kotlinx.coroutines.Job()
+        val childScope = kotlinx.coroutines.CoroutineScope(coroutineContext + childJob)
+        client.handleIncomingLineForTest(
+            ":irc.bdchat.com 001 Vill_User :Welcome again",
+            sessionScope = childScope,
+        )
+        runCurrent()
+        assertTrue("IOException in autoJoinJob must not cancel sessionScope", childJob.isActive)
+        childJob.cancel()
     }
 }
