@@ -63,6 +63,46 @@ ViLLaiN-irc/
 
 ---
 
+## Quick Start & User Guide
+
+Download the latest signed APK from [vircbd.vercel.app](https://vircbd.vercel.app/) or [GitHub Releases](https://github.com/sakfi/ViLLaiN-irc/releases). **BDCHAT** (`irc.bdchat.com:6667` with automatic `6667 → 7000 → 9000` failover and `#bangladesh` auto-join) is pre-configured out of the box.
+
+### Step 1 — Set Your Nickname & Identity
+1. Open the side navigation drawer (tap **☰** at the top-left or swipe from the left edge) and tap **Settings**.
+2. Expand **Connection & Network → Default Identity**.
+3. Update **Nickname**, **Alt Nickname**, **Ident / Username**, and **Real Name**, then tap **Save**.
+4. *(Optional)* To customize your disconnect message, open **Settings → Message & History → Quit Message** (and **Part Message**).
+5. **Instant Change:** While connected, type `/nick YourNewNick` in any chat input bar to switch nicknames immediately.
+
+### Step 2 — Add & Connect to a Server (e.g., BDCHAT)
+1. Open **Settings → Connection & Network → Manage Servers & Networks**.
+2. Tap **BDCHAT** to edit the pre-loaded profile, or tap **Add** (**Add IRC Server**) to create a new network:
+   - **Network (e.g. BDCHAT):** `BDCHAT`
+   - **Display Name:** `BDCHAT`
+   - **Host (e.g. irc.bdchat.com):** `irc.bdchat.com`
+   - **Port (6667 / 7000 / 9000 TCP • 6697 TLS):** `6667` (BDCHAT automatically fails over `6667 → 7000 → 9000` on timeout; toggle **Use TLS/SSL** for `6697` on TLS networks)
+   - **Nickname:** Optional per-server override
+   - **Auto-Identify on Connect:** Toggle on to select **NickServ Identify** (default **Service Nick**: `NickServ`) or **IRCv3 SASL**, then enter your **Account / Nick (Optional)** and **Password** (stored in hardware-encrypted Android Keystore `CredentialVault` and masked in raw logs).
+3. Tap **Save**, return to the side drawer, and tap **Join** next to your server to connect (tap **Drop** to disconnect).
+
+### Step 3 — Join Channels & Auto-Join
+- **Per-Server Auto-Join:** Inside **Settings → Connection & Network → Manage Servers & Networks → Edit IRC Server**, add comma-separated rooms under **Auto-Join Channels** (e.g. `#bangladesh, #friends, #vip secretkey`) or use **Quick add #channel [key]**.
+- **Manual Join:** Type `/join #bangladesh` (or `/j #channel [key]`) in the chat bar at any time.
+
+### Essential IRC Commands
+
+| Command | Alias | Description | Example |
+|---|---|---|---|
+| `/nick <NewNick>` | — | Change your active nickname immediately | `/nick Vill_BD` |
+| `/join <#channel> [key]` | `/j` | Join a channel (with optional `+k` key) | `/join #bangladesh` |
+| `/part [#channel] [reason]` | `/p` | Leave the current or specified channel | `/part #bangladesh brb` |
+| `/msg <target> <text>` | — | Send a private message or service command | `/msg NickServ IDENTIFY mypass` |
+| `/whois <nick>` | `/w` | Inspect a user's hostmask, channels, and server | `/whois ViLLaiN` |
+| `/query <nick>` | `/q` | Open a private message (PM) buffer tab | `/query ViLLaiN` |
+| `/quit [reason]` | — | Disconnect from the active server | `/quit Goodnight!` |
+
+---
+
 ## Build & Installation
 
 ### Prerequisites

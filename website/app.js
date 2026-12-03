@@ -1209,6 +1209,91 @@
   renderInstallStep(0);
 
   // ---------------------------------------------------------------------------
+  // 7b. Interactive First-Time Setup Inside ViLLaiN Irc & Quick Copy Commands
+  // ---------------------------------------------------------------------------
+  const IN_APP_SETUP_STEPS = [
+    {
+      title: "1. Set Your Nickname & Identity",
+      desc: `Open the side navigation drawer (<strong>☰</strong>) &rarr; tap <strong>Settings</strong> &rarr; <strong>Connection &amp; Network</strong> &rarr; <strong>Default Identity</strong>. Edit <code>Nickname</code>, <code>Alt Nickname</code>, <code>Ident / Username</code>, and <code>Real Name</code>. To customize your disconnect text, open <strong>Settings &rarr; Message &amp; History &rarr; Quit Message</strong>. Or change live anytime with <code>/nick YourNewNick</code>.`,
+      mockup: () => `<div style="color:var(--crimson-hover);font-weight:700;margin-bottom:6px;">[Drawer ☰ &rarr; Settings &rarr; Connection &amp; Network]</div>
+        <div>&bull; Default Identity</div>
+        <div style="color:var(--text-soft);margin-top:4px;">Nickname: Vill_User</div>
+        <div style="color:var(--text-soft);">Alt Nickname: Vill_user2</div>
+        <div style="color:var(--text-soft);">Ident / Username: Vill_User &bull; Real Name</div>
+        <div style="color:var(--emerald);margin-top:6px;">✓ Live command: /nick YourNewNick</div>`,
+    },
+    {
+      title: "2. Add & Connect to a Server (e.g. BDCHAT)",
+      desc: `Go to <strong>Settings &rarr; Connection &amp; Network &rarr; Manage Servers &amp; Networks</strong>. Edit the pre-loaded <strong>BDCHAT</strong> profile or tap <strong>Add</strong> (<strong>Add IRC Server</strong>) with Host <code>irc.bdchat.com</code> and Port <code>6667</code> (auto-failover <code>6667 &rarr; 7000 &rarr; 9000</code>, or toggle <strong>Use TLS/SSL</strong> for <code>6697</code>). Return to the side drawer and tap <strong>Join</strong> next to your network.`,
+      mockup: () => `<div style="color:var(--crimson-hover);font-weight:700;margin-bottom:6px;">[Settings &rarr; Manage Servers &amp; Networks]</div>
+        <div>Network: BDCHAT &bull; Host: irc.bdchat.com</div>
+        <div>Port: 6667 (auto-fallback 7000 / 9000)</div>
+        <div style="color:var(--amber);margin-top:4px;">[ ] Use TLS/SSL &bull; [●] Auto-Connect on Startup</div>
+        <div style="color:var(--emerald);margin-top:6px;">✓ Side Drawer &rarr; Tap "Join" to connect ("Drop" to disconnect)</div>`,
+    },
+    {
+      title: "3. Join Channels & Auto-Identify (NickServ / SASL)",
+      desc: `Inside <strong>Edit IRC Server</strong>, enter rooms under <strong>Auto-Join Channels</strong> (e.g. <code>#bangladesh, #friends, #vip secretkey</code>) or use <strong>Quick add #channel [key]</strong>. Toggle <strong>Auto-Identify on Connect</strong> to pick <strong>NickServ Identify</strong> or <strong>IRCv3 SASL</strong> — passwords are stored in Android Keystore <code>CredentialVault</code> and masked in logs.`,
+      mockup: () => `<div style="color:var(--crimson-hover);font-weight:700;margin-bottom:6px;">[Edit IRC Server &rarr; Auto-Join &amp; Auto-Identify]</div>
+        <div>Auto-Join Channels: #bangladesh</div>
+        <div style="color:var(--amber);margin-top:4px;">[●] Auto-Identify on Connect (NickServ / IRCv3 SASL)</div>
+        <div style="color:var(--text-soft);">Password: •••••••• (Android Keystore encrypted)</div>
+        <div style="color:var(--emerald);margin-top:6px;">✓ Or join manually anytime: /join #bangladesh</div>`,
+    },
+  ];
+
+  let currentSetupStep = 0;
+  const setupTabs = Array.from(document.querySelectorAll(".setup-tab"));
+  const setupTitle = document.getElementById("setupTitle");
+  const setupDesc = document.getElementById("setupDesc");
+  const setupMockup = document.getElementById("setupMockup");
+  const prevSetupBtn = document.getElementById("prevSetupBtn");
+  const nextSetupBtn = document.getElementById("nextSetupBtn");
+
+  function renderSetupStep(idx) {
+    currentSetupStep = (idx + IN_APP_SETUP_STEPS.length) % IN_APP_SETUP_STEPS.length;
+    const data = IN_APP_SETUP_STEPS[currentSetupStep];
+    setupTabs.forEach((tab, i) => {
+      const active = i === currentSetupStep;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", String(active));
+    });
+    if (setupTitle) setupTitle.textContent = data.title;
+    if (setupDesc) setupDesc.innerHTML = data.desc;
+    if (setupMockup) setupMockup.innerHTML = data.mockup();
+  }
+
+  setupTabs.forEach((tab) => {
+    tab.addEventListener("click", () => renderSetupStep(Number(tab.dataset.setup)));
+  });
+  prevSetupBtn?.addEventListener("click", () => renderSetupStep(currentSetupStep - 1));
+  nextSetupBtn?.addEventListener("click", () => renderSetupStep(currentSetupStep + 1));
+  renderSetupStep(0);
+
+  document.querySelectorAll(".copy-cmd-chip").forEach((chip) => {
+    chip.addEventListener("click", async () => {
+      const snippet = chip.getAttribute("data-copy");
+      const badge = chip.querySelector(".copy-chip-state");
+      if (!snippet) return;
+      try {
+        await navigator.clipboard.writeText(snippet);
+        chip.classList.add("copied");
+        if (badge) badge.textContent = "Copied!";
+      } catch {
+        if (badge) badge.textContent = "Failed";
+      }
+      trackTimer(
+        widgetTimers,
+        () => {
+          chip.classList.remove("copied");
+          if (badge) badge.textContent = "Copy";
+        },
+        1800
+      );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // 8. QR Code Modal
   // ---------------------------------------------------------------------------
   const qrModal = document.getElementById("qrModal");

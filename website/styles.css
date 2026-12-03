@@ -638,6 +638,8 @@ body {
 .cmd-chip:focus-visible,
 .switch-tab:focus-visible,
 .step-tab:focus-visible,
+.setup-tab:focus-visible,
+.copy-cmd-chip:focus-visible,
 .device-tab:focus-visible,
 .surface-btn:focus-visible,
 .server-copy-btn:focus-visible,
@@ -1288,7 +1290,8 @@ section {
   margin-bottom: 20px;
 }
 
-.step-tab {
+.step-tab,
+.setup-tab {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1297,9 +1300,17 @@ section {
   cursor: pointer;
   text-align: left;
   font-family: var(--sans);
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
 
-.step-tab.active {
+.step-tab:hover,
+.setup-tab:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.step-tab.active,
+.setup-tab.active {
   background: var(--crimson-dim);
   border-color: var(--crimson);
   color: var(--text);
@@ -1313,8 +1324,99 @@ section {
   margin-bottom: 3px;
 }
 
-.step-tab strong {
+.step-tab strong,
+.setup-tab strong {
   font-size: 0.9rem;
+}
+
+/* First-Time In-App Setup Shell */
+.setup-shell {
+  margin-top: 16px;
+}
+
+.setup-shell-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.setup-shell-head h3 {
+  font-size: 1.15rem;
+  font-weight: 800;
+}
+
+.quick-copy-cmds {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quick-copy-label {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.quick-copy-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.copy-cmd-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.copy-cmd-chip:hover {
+  border-color: var(--crimson-hover);
+  background: var(--crimson-dim);
+  color: var(--text);
+}
+
+.copy-cmd-chip.copied {
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.copy-cmd-chip code {
+  font-family: var(--mono);
+  color: var(--text);
+}
+
+.copy-chip-state {
+  font-size: 0.67rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 1px 5px;
+  border-radius: 2px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.copy-cmd-chip.copied .copy-chip-state {
+  color: var(--emerald);
+  border-color: rgba(34, 197, 94, 0.45);
 }
 
 .step-panel {

@@ -328,14 +328,14 @@
       </div>
     </section>
 
-    <!-- Device-Aware Interactive 3-Step Android Installation Guide -->
+    <!-- Device-Aware Interactive 3-Step Android Installation & First-Time Setup Guide -->
     <section id="install">
       <div class="container">
         <div class="section-head reveal">
           <div class="section-head-text">
-            <div class="section-label">Quick Setup</div>
-            <h2>Install on Android in 3 Steps</h2>
-            <p>Direct signed APK install — works on Android 9 through Android 17 (API 27–37).</p>
+            <div class="section-label">Install &amp; Setup Guide</div>
+            <h2>Install on Android &amp; Configure in Minutes</h2>
+            <p>Direct signed APK install (Android 9–17, API 27–37) plus exact in-app setup steps for your nick, server, and channels.</p>
           </div>
           <div class="device-tabs" role="tablist" aria-label="Android device skin">
             <button type="button" class="device-tab active" data-device="stock" role="tab" aria-selected="true">Stock Android / Pixel</button>
@@ -373,9 +373,76 @@
             </div>
             <div class="step-mockup" id="stepMockup">
               <div style="color:var(--crimson-hover);font-weight:700;margin-bottom:6px;">[Chrome / Files]</div>
-              <div>Downloading ViLLaiN-Irc-v1.0.5-release.apk</div>
+              <div>Downloading ViLLaiN-Irc-v1.1.0-release.apk</div>
               <div style="color:var(--emerald);margin-top:4px;">✓ Signed &amp; Verified via apksigner</div>
               <div style="color:var(--muted);margin-top:8px;">Tap file notification to open Android Package Installer.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interactive First-Time Setup Inside ViLLaiN Irc -->
+        <div class="install-shell setup-shell reveal" data-reveal-index="1">
+          <div class="setup-shell-head">
+            <div>
+              <div class="section-label" style="margin-bottom:3px;">In-App Configuration</div>
+              <h3>First-Time Setup Inside ViLLaiN Irc</h3>
+            </div>
+            <span class="bento-tag">VERIFIED MENU PATHS</span>
+          </div>
+
+          <div class="step-tabs" role="tablist" aria-label="First-time in-app setup steps">
+            <button type="button" class="setup-tab active" data-setup="0" role="tab" aria-selected="true">
+              <span class="step-num">SETUP 01</span>
+              <strong>Change Nick &amp; Profile</strong>
+            </button>
+            <button type="button" class="setup-tab" data-setup="1" role="tab" aria-selected="false">
+              <span class="step-num">SETUP 02</span>
+              <strong>Connect to a Server</strong>
+            </button>
+            <button type="button" class="setup-tab" data-setup="2" role="tab" aria-selected="false">
+              <span class="step-num">SETUP 03</span>
+              <strong>Join Channels &amp; Auto-Identify</strong>
+            </button>
+          </div>
+
+          <div class="step-panel">
+            <div>
+              <h3 id="setupTitle">1. Set Your Nickname &amp; Identity</h3>
+              <p id="setupDesc">
+                Open the side drawer (<strong>☰</strong>) &rarr; tap <strong>Settings</strong> &rarr; <strong>Connection &amp; Network</strong> &rarr; <strong>Default Identity</strong> to update <code>Nickname</code>, <code>Alt Nickname</code>, <code>Ident / Username</code>, and <code>Real Name</code>.
+              </p>
+              <div class="step-nav">
+                <button type="button" class="btn btn-secondary btn-sm" id="prevSetupBtn">← Previous</button>
+                <button type="button" class="btn btn-primary btn-sm" id="nextSetupBtn">Next Setup →</button>
+              </div>
+            </div>
+            <div class="step-mockup" id="setupMockup">
+              <div style="color:var(--crimson-hover);font-weight:700;margin-bottom:6px;">[Drawer ☰ &rarr; Settings &rarr; Connection &amp; Network]</div>
+              <div>&bull; Default Identity</div>
+              <div style="color:var(--text-soft);margin-top:4px;">Nickname: Vill_User &bull; Alt Nickname: Vill_user2</div>
+              <div style="color:var(--muted);margin-top:6px;">Quit Message: Settings &rarr; Message &amp; History &rarr; Quit Message</div>
+            </div>
+          </div>
+
+          <div class="quick-copy-cmds">
+            <span class="quick-copy-label">Quick Slash Commands (Tap to Copy):</span>
+            <div class="quick-copy-list">
+              <button type="button" class="copy-cmd-chip" data-copy="/nick YourNick">
+                <code>/nick YourNick</code>
+                <span class="copy-chip-state">Copy</span>
+              </button>
+              <button type="button" class="copy-cmd-chip" data-copy="/server irc.bdchat.com 6667">
+                <code>/server irc.bdchat.com 6667</code>
+                <span class="copy-chip-state">Copy</span>
+              </button>
+              <button type="button" class="copy-cmd-chip" data-copy="/join #bangladesh">
+                <code>/join #bangladesh</code>
+                <span class="copy-chip-state">Copy</span>
+              </button>
+              <button type="button" class="copy-cmd-chip" data-copy="/msg NickServ IDENTIFY yourpassword">
+                <code>/msg NickServ IDENTIFY &lt;pass&gt;</code>
+                <span class="copy-chip-state">Copy</span>
+              </button>
             </div>
           </div>
         </div>
