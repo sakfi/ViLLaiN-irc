@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isToggleable
@@ -23,6 +25,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -191,5 +194,54 @@ class AccessibilityAndChatUiTest {
         }
         composeRule.onNodeWithText("Sample IRC chat message line #120", substring = true)
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun chatWorkspace_nickAutocomplete_insertsNickWithTrailingSpaceAndMovesCursorToEnd() {
+        composeRule.setContent {
+            MaterialTheme {
+                ChatWorkspace(
+                    buffers = listOf(BufferTabItem(name = "#bangladesh")),
+                    activeBufferName = "#bangladesh",
+                    messagesByBuffer = emptyMap(),
+                    showUnreadMarker = false,
+                    onSendInput = { _, _ -> },
+                    onNickClicked = {},
+                    displaySettings = ChatDisplaySettings(
+                        showUnreadMarker = false,
+                        currentNick = "ViLLaiN",
+                        nickCompleteEnabled = true,
+                        nickCompleteSuffix = ": ",
+                        activeNicks = listOf("@Woods_", "+Alice", "Bob"),
+                    ),
+                    isConnected = true,
+                    selectedNetworkName = "BDCHAT",
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        val inputField = composeRule.onNode(hasSetTextAction())
+        inputField.performTextInput("Woo")
+        composeRule.waitForIdle()
+
+        // Tap suggested nickname chip
+        composeRule.onNode(hasText("Woods_") and hasClickAction()).performClick()
+        composeRule.waitForIdle()
+
+        // Verify inserted text is "Woods_ " (no colon suffix) and cursor sits at end after space
+        val node = inputField.fetchSemanticsNode()
+        val editableText = node.config[SemanticsProperties.EditableText].text
+        val selection = node.config[SemanticsProperties.TextSelectionRange]
+        assertEquals("Woods_ ", editableText)
+        assertEquals(TextRange("Woods_ ".length), selection)
+
+        // Continuing to type appends cleanly after the trailing space
+        inputField.performTextInput("yo")
+        composeRule.waitForIdle()
+        assertEquals(
+            "Woods_ yo",
+            inputField.fetchSemanticsNode().config[SemanticsProperties.EditableText].text,
+        )
     }
 }

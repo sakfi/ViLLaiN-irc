@@ -1,5 +1,7 @@
 package com.villain.mirc.feature.chat
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import com.villain.mirc.core.irc.state.ChannelRank
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -252,27 +254,58 @@ object ChatTextHelpers {
         return Regex("(?i)(?:^|[^\\p{L}\\p{N}_])$escaped(?:$|[^\\p{L}\\p{N}_])").containsMatchIn(content)
     }
 
-    fun matchNickCompletions(draft: String, activeNicks: List<String>, limit: Int = 4): List<String> {
+    fun matchNickCompletions(
+        draft: String,
+        activeNicks: List<String>,
+        limit: Int = 4,
+        cursorPosition: Int = draft.length,
+    ): List<String> {
         if (draft.isBlank() || activeNicks.isEmpty()) return emptyList()
-        val lastToken = draft.substringAfterLast(' ')
-        if (lastToken.length < 2 || lastToken.startsWith("/") || lastToken.startsWith("#")) {
+        val safeCursor = cursorPosition.coerceIn(0, draft.length)
+        val beforeCursor = draft.substring(0, safeCursor)
+        val currentToken = beforeCursor.substringAfterLast(' ')
+        if (currentToken.length < 2 || currentToken.startsWith("/") || currentToken.startsWith("#")) {
             return emptyList()
         }
         return activeNicks
             .asSequence()
             .map { it.trimStart('~', '&', '@', '%', '+') }
             .distinctBy { it.lowercase() }
-            .filter { it.startsWith(lastToken, ignoreCase = true) && !it.equals(lastToken, ignoreCase = true) }
+            .filter { it.startsWith(currentToken, ignoreCase = true) && !it.equals(currentToken, ignoreCase = true) }
             .take(limit)
             .toList()
     }
 
-    fun applyNickCompletion(draft: String, chosenNick: String, suffix: String): String {
+    fun applyNickCompletion(draft: String, chosenNick: String, suffix: String = " "): String {
         val lastSpace = draft.lastIndexOf(' ')
         return if (lastSpace < 0) {
             "$chosenNick$suffix"
         } else {
             draft.substring(0, lastSpace + 1) + chosenNick + " "
         }
+    }
+
+    /**
+     * Replaces the partial nick token immediately before the cursor with `"$chosenNick "`
+     * (single trailing space, no colon suffix) and moves the selection cursor directly after
+     * the inserted trailing space.
+     */
+    fun applyNickCompletion(
+        value: TextFieldValue,
+        chosenNick: String,
+    ): TextFieldValue {
+        val text = value.text
+        val cursor = value.selection.end.coerceIn(0, text.length)
+        val beforeCursor = text.substring(0, cursor)
+        val tokenStart = beforeCursor.lastIndexOf(' ').let { if (it < 0) 0 else it + 1 }
+        val afterCursor = text.substring(cursor)
+        val insertion = "$chosenNick "
+        val remainingAfter = if (afterCursor.startsWith(' ')) afterCursor.substring(1) else afterCursor
+        val updatedText = text.substring(0, tokenStart) + insertion + remainingAfter
+        val newCursor = tokenStart + insertion.length
+        return TextFieldValue(
+            text = updatedText,
+            selection = TextRange(newCursor),
+        )
     }
 }

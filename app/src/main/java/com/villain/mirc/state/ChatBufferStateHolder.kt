@@ -554,8 +554,8 @@ class ChatBufferStateHolder(
                             ircConnectionManager.sendRaw(serverId, IrcCommandBuilder.kick(bufferName, target, reason))
                         }
                     }
-                    "mode" -> if (rest.isNotEmpty() && bufferName.isNotBlank()) {
-                        ircConnectionManager.sendRaw(serverId, "MODE $bufferName $rest")
+                    "mode" -> formatModeCommand(bufferName, rest)?.let { rawModeLine ->
+                        ircConnectionManager.sendRaw(serverId, rawModeLine)
                     }
                     "raw" -> if (rest.isNotEmpty()) {
                         ircConnectionManager.sendRaw(serverId, rest)
@@ -1046,5 +1046,27 @@ class ChatBufferStateHolder(
 
     companion object {
         private const val SEARCH_DEBOUNCE_MS = 250L
+
+        /**
+         * Formats a user-entered `/mode` command so both `/mode #channel +b` (or `/mode #channel b`)
+         * and in-channel shorthand like `/mode +b` / `/mode b` produce valid IRC `MODE` lines.
+         */
+        internal fun formatModeCommand(bufferName: String, rest: String): String? {
+            val trimmed = rest.trim()
+            if (trimmed.isEmpty()) return null
+            val tokens = trimmed.split(Regex("\\s+"))
+            val first = tokens[0]
+            val isModeFlag = first.startsWith("+") || first.startsWith("-")
+            val hasExplicitTarget = !isModeFlag && (
+                first.startsWith("#") ||
+                    first.startsWith("&") ||
+                    (tokens.size >= 2 && (tokens[1].startsWith("+") || tokens[1].startsWith("-") || tokens[1] == "b"))
+                )
+            return when {
+                hasExplicitTarget -> "MODE $trimmed"
+                bufferName.isNotBlank() -> "MODE $bufferName $trimmed"
+                else -> null
+            }
+        }
     }
 }

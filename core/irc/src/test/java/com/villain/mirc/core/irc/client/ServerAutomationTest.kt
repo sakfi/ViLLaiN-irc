@@ -800,4 +800,139 @@ class ServerAutomationTest {
         assertTrue("IOException in autoJoinJob must not cancel sessionScope", childJob.isActive)
         childJob.cancel()
     }
+
+    @Test
+    fun banListSync_silentOnAutomaticPostJoin_andDisplaysNoticesOnlyOnManualModeQuery() = runTest {
+        val eventBus = IrcEventBus()
+        val stateTracker = IrcStateTracker()
+        val sentLines = mutableListOf<String>()
+        val collectedEvents = mutableListOf<IrcEvent>()
+
+        val collectorJob = backgroundScope.launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+            eventBus.events.collect { collectedEvents.add(it) }
+        }
+
+        val config = IrcServerConfig(
+            serverId = 42L,
+            name = "BDCHAT",
+            network = "BDCHAT",
+            host = "irc.bdchat.com",
+            port = 6667,
+            useTls = false,
+            nick = "Vill_User",
+            altNick = "Vill_user2",
+            ident = "Vill_User",
+            realName = "ViLLaiN Irc Android",
+        )
+        val creds = object : IrcCredentialsProvider {
+            override fun getSaslCredentials(network: String): Pair<String, String>? = null
+            override fun getNickServPassword(network: String, nick: String): String? = null
+        }
+
+        val client = IrcConnectionClient(
+            config = config,
+            eventBus = eventBus,
+            stateTracker = stateTracker,
+            credentialsProvider = creds,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            customLineSender = { line -> sentLines.add(line) },
+        )
+
+        // 1. Automatic post-JOIN sync sends MODE #bangladesh +b silently
+        client.handleIncomingLineForTest(":Vill_User!u@h JOIN :#bangladesh", sessionScope = this)
+        advanceUntilIdle()
+        assertTrue(sentLines.contains("MODE #bangladesh +b"))
+
+        // Incoming 367/368 must populate IrcStateTracker + BanListEntry without emitting [BAN +b] SystemNotice
+        client.handleIncomingLineForTest(
+            ":irc.bdchat.com 367 Vill_User #bangladesh *!*@spammer.ip OpNick 1700000000",
+            sessionScope = this,
+        )
+        client.handleIncomingLineForTest(
+            ":irc.bdchat.com 368 Vill_User #bangladesh :End of Channel Ban List",
+            sessionScope = this,
+        )
+
+        assertEquals(listOf("*!*@spammer.ip"), stateTracker.getBans(42L, "#bangladesh").map { it.mask })
+        assertTrue(
+            "BanListEntry event must still be emitted for defense/IBL consumers",
+            collectedEvents.any { it is IrcEvent.BanListEntry && it.mask == "*!*@spammer.ip" },
+        )
+        assertTrue(
+            "Automatic post-JOIN 367/368 must not emit [BAN +b] chat notices",
+            collectedEvents.none { it is IrcEvent.SystemNotice && it.text.contains("[BAN +b]") },
+        )
+
+        // 2. Setting a ban (MODE #bangladesh +b <mask>) is NOT a ban-list query
+        client.sendRaw("MODE #bangladesh +b *!*@troll.ip")
+        client.handleIncomingLineForTest(
+            ":irc.bdchat.com 367 Vill_User #bangladesh *!*@troll.ip Vill_User 1700000001",
+            sessionScope = this,
+        )
+        client.handleIncomingLineForTest(
+            ":irc.bdchat.com 368 Vill_User #bangladesh :End of Channel Ban List",
+            sessionScope = this,
+        )
+        assertTrue(
+            "MODE +b <mask> must not arm explicit ban list chat dump",
+            collectedEvents.none { it is IrcEvent.SystemNotice && it.text.contains("[BAN +b]") },
+        )
+
+        // 3. Explicit manual `/mode #bangladesh +b` displays 367 and 368 notices in chat
+        collectedEvents.clear()
+        client.sendRaw("MODE #bangladesh +b")
+        client.handleIncomingLineForTest(
+            ":irc.bdchat.com 367 Vill_User #bangladesh *!*@spammer.ip OpNick 1700000000",
+            sessionScope = this,
+        )
+        client.handleIncomingLineForTest(
+            ":irc.bdchat.com 368 Vill_User #bangladesh :End of Channel Ban List",
+            sessionScope = this,
+        )
+
+        val banNoticesPlusB = collectedEvents
+            .filterIsInstance<IrcEvent.SystemNotice>()
+            .map { it.text }
+            .filter { it.startsWith("[BAN +b]") }
+        assertEquals(
+            listOf(
+                "[BAN +b] #bangladesh: *!*@spammer.ip (by OpNick)",
+                "[BAN +b] End of ban list for #bangladesh",
+            ),
+            banNoticesPlusB,
+        )
+
+        // 4. Subsequent unsolicited 367/368 after 368 completed is silent again
+        collectedEvents.clear()
+        client.handleIncomingLineForTest(
+            ":irc.bdchat.com 367 Vill_User #bangladesh *!*@after.ip OpNick 1700000002",
+            sessionScope = this,
+        )
+        client.handleIncomingLineForTest(
+            ":irc.bdchat.com 368 Vill_User #bangladesh :End of Channel Ban List",
+            sessionScope = this,
+        )
+        assertTrue(
+            collectedEvents.none { it is IrcEvent.SystemNotice && it.text.contains("[BAN +b]") },
+        )
+
+        // 5. Explicit manual `/mode #bangladesh b` (without '+') also displays 367 and 368 notices
+        collectedEvents.clear()
+        client.sendRaw("MODE #bangladesh b")
+        client.handleIncomingLineForTest(
+            ":irc.bdchat.com 367 Vill_User #bangladesh *!*@spammer.ip OpNick 1700000000",
+            sessionScope = this,
+        )
+        client.handleIncomingLineForTest(
+            ":irc.bdchat.com 368 Vill_User #bangladesh :End of Channel Ban List",
+            sessionScope = this,
+        )
+        val banNoticesPlainB = collectedEvents
+            .filterIsInstance<IrcEvent.SystemNotice>()
+            .map { it.text }
+            .filter { it.startsWith("[BAN +b]") }
+        assertEquals(2, banNoticesPlainB.size)
+
+        collectorJob.cancel()
+    }
 }

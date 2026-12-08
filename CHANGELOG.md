@@ -2,6 +2,17 @@
 
 All notable changes to **ViLLaiN Irc Android** are documented in this file.
 
+## [v1.2.1] - 2026-12-08
+
+### Fixed
+- **Silent Ban-List Sync on Join:** Suppressed automatic `RPL_BANLIST` (`367`) and `RPL_ENDOFBANLIST` (`368`) chat feed output during post-`JOIN` background syncs so channel logs stay clean on connect, while preserving silent internal sync for the Ban List sheet and `UltimateDefenseEngine` and still displaying output on manual `/mode #channel +b`.
+- **Nick Autocomplete Cursor & Spacing Polish:** Updated inline nick suggestion completion to insert `"<nick> "` with a single trailing space and position the cursor immediately at the end after the space.
+
+### Included from v1.2.0
+- **UI, Architecture & Accessibility Upgrades:** Intentional-disconnect PM auto-close, left-drawer long-press context menus, case-insensitive PM Room history backfill, IME auto-scroll, bold nick mention highlights, unread PM badges + one-time in-channel notices, modularized state holders & `@Immutable` shell contracts, TalkBack merged semantics + `48dp` touch targets, and Compose UI + Robolectric service lifecycle tests.
+
+---
+
 ## [v1.2.0] - 2026-12-08
 
 ### Added

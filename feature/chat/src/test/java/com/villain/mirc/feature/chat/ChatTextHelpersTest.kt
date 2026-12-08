@@ -1,5 +1,7 @@
 package com.villain.mirc.feature.chat
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import com.villain.mirc.core.irc.state.ChannelRank
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -74,7 +76,7 @@ class ChatTextHelpersTest {
 
     @Test
     fun nickCompletion_matchesPrefixAndAppliesSuffix() {
-        val nicks = listOf("@ViLLaiN", "+Victor", "Alice", "%ChanServ")
+        val nicks = listOf("@ViLLaiN", "+Victor", "Alice", "%ChanServ", "Woods_")
         val matches = ChatTextHelpers.matchNickCompletions("vi", nicks)
         assertEquals(listOf("ViLLaiN", "Victor"), matches)
 
@@ -87,6 +89,41 @@ class ChatTextHelpersTest {
             ChatTextHelpers.applyNickCompletion("hello vi", "Victor", ": "),
         )
         assertTrue(ChatTextHelpers.matchNickCompletions("/vi", nicks).isEmpty())
+    }
+
+    @Test
+    fun nickCompletionTextFieldValue_insertsSingleTrailingSpaceAndMovesCursorToEnd() {
+        // Start of message: replaces partial token with "$nick " (no colon suffix) and moves cursor to end
+        val atStart = ChatTextHelpers.applyNickCompletion(
+            value = TextFieldValue(text = "Woo", selection = TextRange(3)),
+            chosenNick = "Woods_",
+        )
+        assertEquals("Woods_ ", atStart.text)
+        assertEquals(TextRange("Woods_ ".length), atStart.selection)
+
+        // End of multi-word draft
+        val atEnd = ChatTextHelpers.applyNickCompletion(
+            value = TextFieldValue(text = "hey woo", selection = TextRange(7)),
+            chosenNick = "Woods_",
+        )
+        assertEquals("hey Woods_ ", atEnd.text)
+        assertEquals(TextRange("hey Woods_ ".length), atEnd.selection)
+
+        // Mid-sentence edit: matches token at cursor, inserts "$nick " without double space, places cursor right after space
+        val midSentence = "hey woo how are you"
+        val midMatches = ChatTextHelpers.matchNickCompletions(
+            draft = midSentence,
+            activeNicks = listOf("@Woods_", "Alice"),
+            cursorPosition = 7,
+        )
+        assertEquals(listOf("Woods_"), midMatches)
+
+        val midCompleted = ChatTextHelpers.applyNickCompletion(
+            value = TextFieldValue(text = midSentence, selection = TextRange(7)),
+            chosenNick = "Woods_",
+        )
+        assertEquals("hey Woods_ how are you", midCompleted.text)
+        assertEquals(TextRange("hey Woods_ ".length), midCompleted.selection)
     }
 
     @Test

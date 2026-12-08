@@ -60,10 +60,12 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,17 +106,22 @@ fun ChatWorkspace(
             ?: emptyList()
     }
 
-    var draft by remember { mutableStateOf("") }
+    var draftValue by remember { mutableStateOf(TextFieldValue("")) }
 
     LaunchedEffect(pendingInsertText) {
         if (!pendingInsertText.isNullOrEmpty()) {
-            draft = if (draft.isBlank()) {
+            val currentText = draftValue.text
+            val updatedText = if (currentText.isBlank()) {
                 pendingInsertText
-            } else if (draft.endsWith(" ")) {
-                "$draft$pendingInsertText"
+            } else if (currentText.endsWith(" ")) {
+                "$currentText$pendingInsertText"
             } else {
-                "$draft $pendingInsertText"
+                "$currentText $pendingInsertText"
             }
+            draftValue = TextFieldValue(
+                text = updatedText,
+                selection = TextRange(updatedText.length),
+            )
             onPendingInsertConsumed()
         }
     }
@@ -134,16 +141,25 @@ fun ChatWorkspace(
 
         // Clean Chat Composer with optional Nick Tab-Completion chips
         val sendDraft = {
-            val trimmed = draft.trim()
+            val trimmed = draftValue.text.trim()
             if (trimmed.isNotEmpty()) {
                 onSendInput(activeBufferName, trimmed)
-                draft = ""
+                draftValue = TextFieldValue("")
             }
         }
 
-        val nickSuggestions = remember(draft, displaySettings.nickCompleteEnabled, displaySettings.activeNicks) {
+        val nickSuggestions = remember(
+            draftValue.text,
+            draftValue.selection,
+            displaySettings.nickCompleteEnabled,
+            displaySettings.activeNicks,
+        ) {
             if (displaySettings.nickCompleteEnabled) {
-                ChatTextHelpers.matchNickCompletions(draft, displaySettings.activeNicks)
+                ChatTextHelpers.matchNickCompletions(
+                    draft = draftValue.text,
+                    activeNicks = displaySettings.activeNicks,
+                    cursorPosition = draftValue.selection.end,
+                )
             } else {
                 emptyList()
             }
@@ -166,10 +182,9 @@ fun ChatWorkspace(
                         nickSuggestions.forEach { nick ->
                             SuggestionChip(
                                 onClick = {
-                                    draft = ChatTextHelpers.applyNickCompletion(
-                                        draft = draft,
+                                    draftValue = ChatTextHelpers.applyNickCompletion(
+                                        value = draftValue,
                                         chosenNick = nick,
-                                        suffix = displaySettings.nickCompleteSuffix,
                                     )
                                 },
                                 label = { Text(nick, style = MaterialTheme.typography.labelSmall) },
@@ -187,8 +202,8 @@ fun ChatWorkspace(
                         "Message $activeBufferName or /command"
                     }
                     OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
+                        value = draftValue,
+                        onValueChange = { draftValue = it },
                         placeholder = { Text(placeholderText) },
                         singleLine = displaySettings.enterKeySends,
                         maxLines = if (displaySettings.enterKeySends) 1 else 4,
@@ -204,7 +219,7 @@ fun ChatWorkspace(
                         Spacer(Modifier.width(6.dp))
                         IconButton(
                             onClick = sendDraft,
-                            enabled = draft.isNotBlank(),
+                            enabled = draftValue.text.isNotBlank(),
                             modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                         ) {
                             Icon(

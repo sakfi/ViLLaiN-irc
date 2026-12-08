@@ -299,4 +299,39 @@ class BufferBehaviorTest {
         assertFalse(coordinator.tabsFor(serverId).any { it.name.equals("DhakaBoy", ignoreCase = true) })
         assertTrue(coordinator.shouldHydratePm(serverId, "DhakaBoy"))
     }
+
+    @Test
+    fun formatModeCommand_handlesExplicitChannelTargetsAndInChannelShorthand() {
+        assertEquals(
+            "MODE #bangladesh +b",
+            com.villain.mirc.state.ChatBufferStateHolder.formatModeCommand("", "#bangladesh +b"),
+        )
+        assertEquals(
+            "MODE #bangladesh +b",
+            com.villain.mirc.state.ChatBufferStateHolder.formatModeCommand("#bangladesh", "#bangladesh +b"),
+        )
+        assertEquals(
+            "MODE #bangladesh b",
+            com.villain.mirc.state.ChatBufferStateHolder.formatModeCommand("#other", "#bangladesh b"),
+        )
+        assertEquals(
+            "MODE #bangladesh +b",
+            com.villain.mirc.state.ChatBufferStateHolder.formatModeCommand("#bangladesh", "+b"),
+        )
+        assertEquals(
+            "MODE #bangladesh b",
+            com.villain.mirc.state.ChatBufferStateHolder.formatModeCommand("#bangladesh", "b"),
+        )
+        assertEquals(
+            "MODE #bangladesh +o Alice",
+            com.villain.mirc.state.ChatBufferStateHolder.formatModeCommand("#bangladesh", "+o Alice"),
+        )
+        assertEquals(
+            "MODE Vill_User +i",
+            com.villain.mirc.state.ChatBufferStateHolder.formatModeCommand("#bangladesh", "Vill_User +i"),
+        )
+        assertNull(
+            com.villain.mirc.state.ChatBufferStateHolder.formatModeCommand("", "+b"),
+        )
+    }
 }

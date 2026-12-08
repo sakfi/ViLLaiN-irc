@@ -148,12 +148,27 @@ class IrcConnectionClient(
             "successfully identified",
             "you are now logged in",
         )
+
+        /**
+         * Returns the lowercase channel name when [line] is a manual ban-list query
+         * (`MODE #channel +b` or `MODE #channel b` with no mask argument), or `null` otherwise.
+         */
+        internal fun extractBanListQueryChannel(line: String): String? {
+            val tokens = line.trim().split(Regex("\\s+"))
+            if (tokens.size != 3) return null
+            if (!tokens[0].equals("MODE", ignoreCase = true)) return null
+            val target = tokens[1]
+            if (!target.startsWith("#") && !target.startsWith("&")) return null
+            val modeFlag = tokens[2]
+            return if (modeFlag == "+b" || modeFlag == "b") target.lowercase() else null
+        }
     }
 
     private val portSequence: List<Int> = config.orderedPorts()
     private val pacer = TokenBucketFloodPacer()
     private val writeMutex = Mutex()
     private val sessionTasks = ConcurrentHashMap.newKeySet<Job>()
+    private val explicitBanListChannels = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile private var connectionJob: Job? = null
     @Volatile private var autoJoinJob: Job? = null
@@ -373,6 +388,11 @@ class IrcConnectionClient(
     }
 
     suspend fun sendRaw(line: String, priority: Boolean = false) {
+        extractBanListQueryChannel(line)?.let { explicitBanListChannels.add(it) }
+        sendRawInternal(line, priority)
+    }
+
+    private suspend fun sendRawInternal(line: String, priority: Boolean = false) {
         val frames = IrcCommandBuilder.splitOutgoingLine(line)
         for (frame in frames) {
             sendSingleFrame(frame, priority)
@@ -610,6 +630,7 @@ class IrcConnectionClient(
         registrationTimeoutJob = null
         val snapshot = sessionTasks.toList()
         sessionTasks.clear()
+        explicitBanListChannels.clear()
         for (job in snapshot) {
             job.cancel()
         }
@@ -913,18 +934,22 @@ class IrcConnectionClient(
                 val nicks = msg.trailing.split(' ').filter { it.isNotBlank() }
                 stateTracker.onNamesReply(config.serverId, chan, nicks)
             }
-            367 -> { // RPL_BANLIST -> populates IBL
+            367 -> { // RPL_BANLIST -> populates IBL silently unless explicitly requested
                 val chan = msg.params.getOrNull(1) ?: return
                 val mask = msg.params.getOrNull(2) ?: return
                 val setBy = msg.params.getOrNull(3).orEmpty()
                 val setAt = msg.params.getOrNull(4)?.toLongOrNull() ?: 0L
                 stateTracker.onBanListEntry(config.serverId, chan, BanEntry(mask, setBy, setAt))
                 eventBus.emit(IrcEvent.BanListEntry(config.serverId, chan, mask, setBy, setAt))
-                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[BAN +b] $chan: $mask${if (setBy.isNotBlank()) " (by $setBy)" else ""}"))
+                if (chan.lowercase() in explicitBanListChannels) {
+                    eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[BAN +b] $chan: $mask${if (setBy.isNotBlank()) " (by $setBy)" else ""}"))
+                }
             }
             368 -> { // RPL_ENDOFBANLIST
                 val chan = msg.params.getOrNull(1).orEmpty()
-                eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[BAN +b] End of ban list for $chan"))
+                if (explicitBanListChannels.remove(chan.lowercase())) {
+                    eventBus.emit(IrcEvent.SystemNotice(config.serverId, "[BAN +b] End of ban list for $chan"))
+                }
             }
             369 -> { // RPL_ENDOFWHOWAS
                 val nick = msg.params.getOrNull(1).orEmpty()
@@ -1093,11 +1118,11 @@ class IrcConnectionClient(
         eventBus.emit(IrcEvent.Join(config.serverId, chan, hm.nick, hm.full, account))
 
         if (hm.nick.equals(currentNick, ignoreCase = true)) {
-            // Sync IAL, channel modes, and IBL off the read loop so PING/lastActivityMs are never blocked
+            // Sync IAL, channel modes, and IBL silently off the read loop so PING/lastActivityMs are never blocked
             launchSessionTask(sessionScope) {
-                runCatching { sendRaw(IrcCommandBuilder.who(chan)) }
-                runCatching { sendRaw(IrcCommandBuilder.mode(chan)) }
-                runCatching { sendRaw(IrcCommandBuilder.mode(chan, "+b")) }
+                runCatching { sendRawInternal(IrcCommandBuilder.who(chan)) }
+                runCatching { sendRawInternal(IrcCommandBuilder.mode(chan)) }
+                runCatching { sendRawInternal(IrcCommandBuilder.mode(chan, "+b")) }
             }
         }
     }
