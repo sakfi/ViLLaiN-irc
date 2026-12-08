@@ -49,6 +49,12 @@ class BatchedMessageLoggerTest {
         override fun observeRecent(serverId: Long, bufferName: String, limit: Int): Flow<List<ChatMessageEntity>> =
             flowOf(allMessages.takeLast(limit))
 
+        override suspend fun getRecentForBuffer(serverId: Long, bufferName: String, limit: Int): List<ChatMessageEntity> =
+            allMessages
+                .filter { it.serverId == serverId && it.bufferName.equals(bufferName, ignoreCase = true) }
+                .sortedWith(compareByDescending<ChatMessageEntity> { it.timestampMillis }.thenByDescending { it.id })
+                .take(limit)
+
         override suspend fun searchFullText(query: String, limit: Int): List<ChatMessageEntity> =
             allMessages.filter { it.plainContent.contains(query, ignoreCase = true) }
 
@@ -277,6 +283,9 @@ class BatchedMessageLoggerTest {
 
             override fun observeRecent(serverId: Long, bufferName: String, limit: Int): Flow<List<ChatMessageEntity>> =
                 flowOf(emptyList())
+
+            override suspend fun getRecentForBuffer(serverId: Long, bufferName: String, limit: Int): List<ChatMessageEntity> =
+                emptyList()
 
             override suspend fun searchFullText(query: String, limit: Int): List<ChatMessageEntity> = emptyList()
             override suspend fun getMessagesInRange(startMillis: Long, endMillis: Long): List<ChatMessageEntity> = emptyList()

@@ -1,0 +1,302 @@
+package com.villain.mirc
+
+import com.villain.mirc.core.storage.db.entity.ChatMessageEntity
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BufferBehaviorTest {
+
+    @Test
+    fun intentionalDisconnect_closesAllPmTabsAndSwitchesActiveToStatus() {
+        val coordinator = BufferStateCoordinator(initialLocalMsgId = 1_000L)
+        val serverId = 1L
+
+        coordinator.ensureBuffer(serverId, "#bangladesh")
+        coordinator.selectBuffer(serverId, "#bangladesh")
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = "Vill_User",
+            senderNick = "DhakaBoy",
+            message = "Salam bro",
+            isAction = false,
+            timestampMillis = 10_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = "Vill_User",
+            senderNick = "Alice",
+            message = "Hey!",
+            isAction = false,
+            timestampMillis = 11_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+
+        // Focus one of the PM tabs before intentional disconnect
+        coordinator.selectBuffer(serverId, "DhakaBoy")
+        assertEquals("DhakaBoy", coordinator.activeBufferFor(serverId))
+        assertEquals(3, coordinator.tabsFor(serverId).size)
+
+        // Intentional user-initiated disconnect
+        coordinator.onDisconnected(serverId = serverId, willReconnect = false, userInitiated = true)
+
+        assertTrue("All channels and PM tabs should be closed on intentional disconnect", coordinator.tabsFor(serverId).isEmpty())
+        assertEquals(BufferKey.STATUS_BUFFER, coordinator.activeBufferFor(serverId))
+        assertEquals(0, coordinator.unreadCountFor(serverId, "Alice"))
+        assertTrue(coordinator.messagesFor(serverId, "DhakaBoy").isEmpty())
+    }
+
+    @Test
+    fun unexpectedDropWithAutoReconnect_preservesPmTabsAndHistory() {
+        val coordinator = BufferStateCoordinator(initialLocalMsgId = 1_000L)
+        val serverId = 1L
+
+        coordinator.ensureBuffer(serverId, "#bangladesh")
+        coordinator.selectBuffer(serverId, "#bangladesh")
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = "Vill_User",
+            senderNick = "DhakaBoy",
+            message = "Still here?",
+            isAction = false,
+            timestampMillis = 10_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+        coordinator.selectBuffer(serverId, "DhakaBoy")
+
+        // Unexpected socket drop that triggers auto-reconnect
+        coordinator.onDisconnected(serverId = serverId, willReconnect = true, userInitiated = false)
+
+        val tabs = coordinator.tabsFor(serverId).map { it.name }
+        assertTrue("PM tab must stay open during auto-reconnect", "DhakaBoy" in tabs)
+        assertTrue("Channel tab must stay open during auto-reconnect", "#bangladesh" in tabs)
+        assertEquals("DhakaBoy", coordinator.activeBufferFor(serverId))
+        assertEquals(1, coordinator.messagesFor(serverId, "DhakaBoy").size)
+        assertEquals("Still here?", coordinator.messagesFor(serverId, "DhakaBoy").single().content)
+    }
+
+    @Test
+    fun unexpectedDropWithoutReconnect_clearsChannelsButPreservesPmTabs() {
+        val coordinator = BufferStateCoordinator(initialLocalMsgId = 1_000L)
+        val serverId = 1L
+
+        coordinator.ensureBuffer(serverId, "#bangladesh")
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = "Vill_User",
+            senderNick = "DhakaBoy",
+            message = "Don't lose this",
+            isAction = false,
+            timestampMillis = 10_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+        coordinator.selectBuffer(serverId, "DhakaBoy")
+
+        coordinator.onDisconnected(serverId = serverId, willReconnect = false, userInitiated = false)
+
+        val tabs = coordinator.tabsFor(serverId).map { it.name }
+        assertFalse("#bangladesh" in tabs)
+        assertTrue("Non-user disconnect must preserve PM tabs", "DhakaBoy" in tabs)
+        assertEquals("DhakaBoy", coordinator.activeBufferFor(serverId))
+        assertEquals(1, coordinator.messagesFor(serverId, "DhakaBoy").size)
+    }
+
+    @Test
+    fun caseInsensitivePmRoutingAndRoomBackfill_mergesAndDeduplicatesHistory() {
+        val coordinator = BufferStateCoordinator(initialLocalMsgId = 1_000L)
+        val serverId = 1L
+
+        coordinator.ensureBuffer(serverId, "#bangladesh")
+        coordinator.selectBuffer(serverId, "#bangladesh")
+
+        // Incoming PM arrives under mixed case "DhakaBoy" while user is in #bangladesh
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = "Vill_User",
+            senderNick = "DhakaBoy",
+            message = "Latest live ping",
+            isAction = false,
+            timestampMillis = 30_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+
+        // User opens query using different casing ("dhakaboy")
+        val canonical = coordinator.selectBuffer(serverId, "dhakaboy")
+        assertEquals("DhakaBoy", canonical)
+        assertEquals(1, coordinator.tabsFor(serverId).count { it.name.equals("DhakaBoy", ignoreCase = true) })
+        assertTrue("First switch to PM should request Room backfill", coordinator.shouldHydratePm(serverId, canonical))
+
+        // Simulated Room DAO response (newest-first, includes older messages + already-logged live message)
+        val persistedNewestFirst = listOf(
+            ChatMessageEntity(
+                id = 3L,
+                serverId = serverId,
+                bufferName = "dhakaboy",
+                senderNick = "DhakaBoy",
+                content = "Latest live ping",
+                messageType = "PRIVMSG",
+                timestampMillis = 30_000L,
+            ),
+            ChatMessageEntity(
+                id = 2L,
+                serverId = serverId,
+                bufferName = "DhakaBoy",
+                senderNick = "Vill_User",
+                content = "Sure, tell me",
+                messageType = "PRIVMSG",
+                timestampMillis = 20_000L,
+            ),
+            ChatMessageEntity(
+                id = 1L,
+                serverId = serverId,
+                bufferName = "DhakaBoy",
+                senderNick = "DhakaBoy",
+                content = "Earlier message from yesterday",
+                messageType = "PRIVMSG",
+                timestampMillis = 10_000L,
+            ),
+        )
+
+        coordinator.mergePersistedHistory(
+            serverId = serverId,
+            bufferName = canonical,
+            persistedNewestFirst = persistedNewestFirst,
+            maxLines = 500,
+        )
+
+        assertFalse("Hydrated PM should not re-query Room redundantly", coordinator.shouldHydratePm(serverId, canonical))
+        val merged = coordinator.messagesFor(serverId, "DHAKABOY")
+        assertEquals(3, merged.size)
+        assertEquals(
+            listOf("Earlier message from yesterday", "Sure, tell me", "Latest live ping"),
+            merged.map { it.content },
+        )
+    }
+
+    @Test
+    fun unreadPmBadgeAndOneTimeInChannelNotice_throttlesUntilPmOpenedAndReTriggersAfter() {
+        val coordinator = BufferStateCoordinator(initialLocalMsgId = 1_000L)
+        val serverId = 1L
+
+        coordinator.ensureBuffer(serverId, "#bangladesh")
+        coordinator.selectBuffer(serverId, "#bangladesh")
+
+        // 1st PM from DhakaBoy while viewing #bangladesh -> unread becomes 1, notice emitted ONCE
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = "Vill_User",
+            senderNick = "DhakaBoy",
+            message = "Msg 1",
+            isAction = false,
+            timestampMillis = 10_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+        assertEquals(1, coordinator.unreadCountFor(serverId, "DhakaBoy"))
+        val noticesAfterFirst = coordinator.messagesFor(serverId, "#bangladesh").filter { it.messageType == "PM_NOTICE" }
+        assertEquals(1, noticesAfterFirst.size)
+        assertEquals("* DhakaBoy sent you a new message", noticesAfterFirst[0].content)
+        assertEquals("DhakaBoy", noticesAfterFirst[0].actionBufferTarget)
+
+        // 2nd and 3rd PMs from same sender (different case) while still unread -> badge increments, NO duplicate channel notice
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = "Vill_User",
+            senderNick = "dhakaboy",
+            message = "Msg 2",
+            isAction = false,
+            timestampMillis = 11_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = "Vill_User",
+            senderNick = "DhakaBoy",
+            message = "Msg 3",
+            isAction = false,
+            timestampMillis = 12_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+        assertEquals(3, coordinator.unreadCountFor(serverId, "DhakaBoy"))
+        assertEquals(3, coordinator.tabsFor(serverId).first { it.name == "DhakaBoy" }.unreadCount)
+        assertEquals(
+            1,
+            coordinator.messagesFor(serverId, "#bangladesh").count { it.messageType == "PM_NOTICE" },
+        )
+
+        // Opening DhakaBoy's PM resets unread counter to 0 immediately
+        coordinator.selectBuffer(serverId, "DhakaBoy")
+        assertEquals(0, coordinator.unreadCountFor(serverId, "DhakaBoy"))
+        assertEquals(0, coordinator.tabsFor(serverId).first { it.name == "DhakaBoy" }.unreadCount)
+
+        // Return to #bangladesh -> next PM from DhakaBoy triggers notice once again!
+        coordinator.selectBuffer(serverId, "#bangladesh")
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = "Vill_User",
+            senderNick = "DhakaBoy",
+            message = "Msg 4 after reading",
+            isAction = false,
+            timestampMillis = 20_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+        assertEquals(1, coordinator.unreadCountFor(serverId, "DhakaBoy"))
+        assertEquals(
+            2,
+            coordinator.messagesFor(serverId, "#bangladesh").count { it.messageType == "PM_NOTICE" },
+        )
+    }
+
+    @Test
+    fun formatUnreadBadge_formatsCountsAndCapsAtNinePlus() {
+        assertNull(BufferKey.formatUnreadBadge(0))
+        assertNull(BufferKey.formatUnreadBadge(-1))
+        assertEquals("1", BufferKey.formatUnreadBadge(1))
+        assertEquals("9", BufferKey.formatUnreadBadge(9))
+        assertEquals("9+", BufferKey.formatUnreadBadge(10))
+        assertEquals("9+", BufferKey.formatUnreadBadge(42))
+    }
+
+    @Test
+    fun drawerActions_closePmAndClearBufferLogsWorkCorrectly() {
+        val coordinator = BufferStateCoordinator(initialLocalMsgId = 1_000L)
+        val serverId = 1L
+
+        coordinator.ensureBuffer(serverId, "#bangladesh")
+        coordinator.selectBuffer(serverId, "#bangladesh")
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = "Vill_User",
+            senderNick = "DhakaBoy",
+            message = "Hello",
+            isAction = false,
+            timestampMillis = 10_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+        coordinator.selectBuffer(serverId, "DhakaBoy")
+        assertEquals("DhakaBoy", coordinator.activeBufferFor(serverId))
+
+        // Clear buffer logs keeps the tab open but empties messages and marks PM hydrated
+        coordinator.clearBufferLogs(serverId, "DhakaBoy")
+        assertTrue(coordinator.messagesFor(serverId, "DhakaBoy").isEmpty())
+        assertFalse(coordinator.shouldHydratePm(serverId, "DhakaBoy"))
+
+        // Close PM removes tab and falls back to active channel #bangladesh
+        coordinator.closePmBuffer(serverId, "DhakaBoy")
+        assertEquals("#bangladesh", coordinator.activeBufferFor(serverId))
+        assertFalse(coordinator.tabsFor(serverId).any { it.name.equals("DhakaBoy", ignoreCase = true) })
+        assertTrue(coordinator.shouldHydratePm(serverId, "DhakaBoy"))
+    }
+}

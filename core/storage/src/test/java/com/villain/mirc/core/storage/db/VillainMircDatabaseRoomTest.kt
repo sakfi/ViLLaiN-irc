@@ -121,4 +121,54 @@ class VillainMircDatabaseRoomTest {
         assertEquals(0, messageDao.countAll())
         assertTrue(messageDao.searchFullText("secret*").isEmpty())
     }
+
+    @Test
+    fun getRecentForBuffer_retrievesPmHistoryCaseInsensitively() = runBlocking {
+        val serverDao = db.serverDao()
+        val messageDao = db.chatMessageDao()
+
+        val serverId = serverDao.insert(
+            ServerEntity(
+                name = "BDCHAT",
+                network = "BDCHAT",
+                host = "irc.bdchat.com",
+                port = 6667,
+                useTls = false,
+                isDefault = true,
+                nick = "Vill_User",
+                altNick = "Vill_user2",
+            )
+        )
+
+        messageDao.insertAll(
+            listOf(
+                ChatMessageEntity(
+                    serverId = serverId,
+                    bufferName = "DhakaBoy",
+                    senderNick = "DhakaBoy",
+                    content = "First PM",
+                    timestampMillis = 1_000L,
+                ),
+                ChatMessageEntity(
+                    serverId = serverId,
+                    bufferName = "dhakaboy",
+                    senderNick = "Vill_User",
+                    content = "Reply PM",
+                    timestampMillis = 2_000L,
+                ),
+                ChatMessageEntity(
+                    serverId = serverId,
+                    bufferName = "#bangladesh",
+                    senderNick = "Other",
+                    content = "Channel chatter",
+                    timestampMillis = 3_000L,
+                ),
+            )
+        )
+
+        val recent = messageDao.getRecentForBuffer(serverId, "DHAKABOY", limit = 100)
+        assertEquals(2, recent.size)
+        // Returned newest-first
+        assertEquals(listOf("Reply PM", "First PM"), recent.map { it.content })
+    }
 }

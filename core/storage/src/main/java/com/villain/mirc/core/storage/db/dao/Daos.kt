@@ -51,10 +51,16 @@ interface ChatMessageDao {
     suspend fun insertAll(messages: List<ChatMessageEntity>)
 
     @Query(
-        "SELECT * FROM chat_messages WHERE serverId = :serverId AND bufferName = :bufferName " +
-            "ORDER BY timestampMillis DESC LIMIT :limit"
+        "SELECT * FROM chat_messages WHERE serverId = :serverId AND LOWER(bufferName) = LOWER(:bufferName) " +
+            "ORDER BY timestampMillis DESC, id DESC LIMIT :limit"
     )
     fun observeRecent(serverId: Long, bufferName: String, limit: Int = 500): Flow<List<ChatMessageEntity>>
+
+    @Query(
+        "SELECT * FROM chat_messages WHERE serverId = :serverId AND LOWER(bufferName) = LOWER(:bufferName) " +
+            "ORDER BY timestampMillis DESC, id DESC LIMIT :limit"
+    )
+    suspend fun getRecentForBuffer(serverId: Long, bufferName: String, limit: Int = 500): List<ChatMessageEntity>
 
     @Query(
         "SELECT chat_messages.* FROM chat_messages " +

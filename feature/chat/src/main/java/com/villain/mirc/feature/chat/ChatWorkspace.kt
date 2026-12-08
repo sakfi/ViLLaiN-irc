@@ -8,10 +8,15 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,14 +50,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,17 +86,22 @@ fun ChatWorkspace(
     selectedNetworkName: String = "",
     pendingInsertText: String? = null,
     onPendingInsertConsumed: () -> Unit = {},
+    onOpenBuffer: (bufferName: String) -> Unit = {},
 ) {
-    val activeBufItem = remember(buffers, activeBufferName) {
-        if (activeBufferName.isBlank()) {
+    val normalizedActive = activeBufferName.trim()
+    val activeBufItem = remember(buffers, normalizedActive) {
+        if (normalizedActive.isBlank()) {
             BufferTabItem(name = "")
         } else {
-            buffers.firstOrNull { it.name.equals(activeBufferName, ignoreCase = true) }
-                ?: BufferTabItem(name = activeBufferName)
+            buffers.firstOrNull { it.name.equals(normalizedActive, ignoreCase = true) }
+                ?: BufferTabItem(name = normalizedActive)
         }
     }
-    val lines = remember(messagesByBuffer, activeBufferName) {
-        messagesByBuffer[activeBufferName.lowercase()].orEmpty()
+    val lines = remember(messagesByBuffer, normalizedActive) {
+        val key = normalizedActive.lowercase()
+        messagesByBuffer[key]
+            ?: messagesByBuffer.entries.firstOrNull { it.key.equals(normalizedActive, ignoreCase = true) }?.value
+            ?: emptyList()
     }
 
     var draft by remember { mutableStateOf("") }
@@ -110,6 +128,7 @@ fun ChatWorkspace(
             isConnected = isConnected,
             selectedNetworkName = selectedNetworkName,
             onNickClicked = onNickClicked,
+            onOpenBuffer = onOpenBuffer,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         )
 
@@ -183,7 +202,11 @@ fun ChatWorkspace(
                     )
                     if (displaySettings.showSendButton || !displaySettings.enterKeySends) {
                         Spacer(Modifier.width(6.dp))
-                        IconButton(onClick = sendDraft, enabled = draft.isNotBlank()) {
+                        IconButton(
+                            onClick = sendDraft,
+                            enabled = draft.isNotBlank(),
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                        ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Send,
                                 contentDescription = "Send",
@@ -197,6 +220,7 @@ fun ChatWorkspace(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BufferFeedPane(
     buffer: BufferTabItem,
@@ -205,10 +229,12 @@ private fun BufferFeedPane(
     isConnected: Boolean,
     selectedNetworkName: String,
     onNickClicked: (String) -> Unit,
+    onOpenBuffer: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val themeBg = MaterialTheme.colorScheme.background
     val isLightTheme = themeBg.luminance() > 0.5f
     val onDarkScrim = displaySettings.hasDarkWallpaperScrim && isLightTheme
@@ -217,12 +243,15 @@ private fun BufferFeedPane(
     val secondaryTextColor = if (onDarkScrim) Color(0xFFB4BAC4) else MaterialTheme.colorScheme.onSurfaceVariant
     val accentNickColor = if (onDarkScrim) Color(0xFF4FC3F7) else MaterialTheme.colorScheme.primary
     val systemEventColor = if (onDarkScrim) Color(0xFF66BB6A) else MaterialTheme.colorScheme.secondary
+    val mentionBarColor = if (isLightTheme && !onDarkScrim) Color(0xFFB91C1C) else Color(0xFFEF4444)
+    val mentionContainerTint = mentionBarColor.copy(alpha = if (isLightTheme && !onDarkScrim) 0.12f else 0.16f)
     val useLightNickPalette = isLightTheme && !displaySettings.hasDarkWallpaperScrim
     val fontFamily = remember(displaySettings.fontFamilyName) {
         resolveFontFamily(displaySettings.fontFamilyName)
     }
     val msgFontSize = displaySettings.fontSizeSp.coerceIn(10, 22).sp
     val tsFontSize = (displaySettings.fontSizeSp - 2).coerceIn(9, 18).sp
+    val isChannelBuffer = buffer.name.startsWith("#") || buffer.name.startsWith("&")
 
     val isNearBottom by remember {
         derivedStateOf {
@@ -236,34 +265,66 @@ private fun BufferFeedPane(
         }
     }
 
-    var unreadWhileScrolledUp by remember(buffer.name) { mutableIntStateOf(0) }
-    var lastSeenTailId by remember(buffer.name) { mutableStateOf(messages.lastOrNull()?.id) }
+    val viewportHeight by remember {
+        derivedStateOf { listState.layoutInfo.viewportSize.height }
+    }
+    val imeVisible = WindowInsets.isImeVisible
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+
+    val bufferKey = buffer.name.lowercase()
+    var unreadWhileScrolledUp by remember(bufferKey) { mutableIntStateOf(0) }
+    var lastSeenTailId by remember(bufferKey) { mutableStateOf(messages.lastOrNull()?.id) }
+    var lastSeenCount by remember(bufferKey) { mutableIntStateOf(messages.size) }
+    var wasNearBottom by remember(bufferKey) { mutableStateOf(true) }
+    var prevViewportHeight by remember(bufferKey) { mutableIntStateOf(0) }
 
     // Scroll to the latest line when switching buffers.
-    LaunchedEffect(buffer.name) {
+    LaunchedEffect(bufferKey) {
         unreadWhileScrolledUp = 0
+        wasNearBottom = true
         lastSeenTailId = messages.lastOrNull()?.id
+        lastSeenCount = messages.size
         if (messages.isNotEmpty()) {
             listState.scrollToItem(messages.lastIndex)
         }
     }
 
-    // Clear scrolled-up unread badge as soon as the user returns near the bottom.
-    LaunchedEffect(isNearBottom) {
+    // Track whether the user is anchored near the bottom (ignore transient dips while viewport is shrinking for IME).
+    LaunchedEffect(isNearBottom, listState.isScrollInProgress, viewportHeight) {
         if (isNearBottom) {
             unreadWhileScrolledUp = 0
         }
+        if (viewportHeight >= prevViewportHeight || prevViewportHeight == 0) {
+            wasNearBottom = isNearBottom
+        }
     }
 
-    // Auto-scroll only when the user is already near the bottom; otherwise preserve scroll position.
-    val latestMessageId = messages.lastOrNull()?.id
-    LaunchedEffect(latestMessageId) {
-        if (latestMessageId == null || latestMessageId == lastSeenTailId) return@LaunchedEffect
-        lastSeenTailId = latestMessageId
-        if (isNearBottom) {
+    // Keep the newest messages visible when the soft keyboard opens or viewport height shrinks.
+    LaunchedEffect(viewportHeight, imeVisible, imeBottomPx) {
+        val shrunk = prevViewportHeight > 0 && viewportHeight in 1 until prevViewportHeight
+        if ((shrunk || imeVisible) && wasNearBottom && messages.isNotEmpty()) {
             listState.scrollToItem(messages.lastIndex)
-        } else {
-            unreadWhileScrolledUp += 1
+        }
+        if (viewportHeight > 0) {
+            prevViewportHeight = viewportHeight
+        }
+    }
+
+    // Auto-scroll when new lines arrive or persisted history backfills while anchored near the bottom.
+    val latestMessageId = messages.lastOrNull()?.id
+    LaunchedEffect(latestMessageId, messages.size) {
+        val tailChanged = latestMessageId != null && latestMessageId != lastSeenTailId
+        val backfilled = messages.size > lastSeenCount
+        lastSeenCount = messages.size
+        if (tailChanged) {
+            lastSeenTailId = latestMessageId
+            if (isNearBottom || wasNearBottom) {
+                listState.scrollToItem(messages.lastIndex)
+            } else {
+                unreadWhileScrolledUp += 1
+            }
+        } else if (backfilled && (isNearBottom || wasNearBottom) && messages.isNotEmpty()) {
+            listState.scrollToItem(messages.lastIndex)
         }
     }
 
@@ -308,6 +369,7 @@ private fun BufferFeedPane(
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics { liveRegion = LiveRegionMode.Polite }
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                 )
             }
@@ -335,36 +397,85 @@ private fun BufferFeedPane(
                             AnnotatedString(MircFormatter.stripFormatting(item.content))
                         }
                     }
+                    val isChatContent = item.messageType == "PRIVMSG" || item.messageType == "ACTION"
+                    val isChannelNickMention = remember(
+                        item.id,
+                        item.content,
+                        item.senderNick,
+                        isChannelBuffer,
+                        displaySettings.currentNick,
+                    ) {
+                        isChannelBuffer &&
+                            isChatContent &&
+                            ChatTextHelpers.isNickMentioned(
+                                content = MircFormatter.stripFormatting(item.content),
+                                senderNick = item.senderNick,
+                                currentNick = displaySettings.currentNick,
+                            )
+                    }
                     val highlighted = remember(
                         item.id,
                         item.content,
                         item.senderNick,
+                        isChannelNickMention,
                         displaySettings.currentNick,
                         displaySettings.highlightWords,
                     ) {
-                        (item.messageType == "PRIVMSG" || item.messageType == "ACTION") &&
-                            ChatTextHelpers.isHighlighted(
-                                content = MircFormatter.stripFormatting(item.content),
-                                senderNick = item.senderNick,
-                                currentNick = displaySettings.currentNick,
-                                highlightWords = displaySettings.highlightWords,
+                        isChannelNickMention || (
+                            isChatContent &&
+                                ChatTextHelpers.isHighlighted(
+                                    content = MircFormatter.stripFormatting(item.content),
+                                    senderNick = item.senderNick,
+                                    currentNick = displaySettings.currentNick,
+                                    highlightWords = displaySettings.highlightWords,
+                                )
                             )
                     }
 
-                    val rowModifier = if (highlighted) {
-                        Modifier
-                            .fillMaxWidth()
-                            .background(
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                                shape = RoundedCornerShape(4.dp),
-                            )
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    } else {
-                        Modifier.fillMaxWidth()
+                    val baseRowModifier = when {
+                        isChannelNickMention -> {
+                            Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    color = mentionContainerTint,
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .drawBehind {
+                                    val barWidth = 3.dp.toPx()
+                                    drawRect(
+                                        color = mentionBarColor,
+                                        topLeft = Offset.Zero,
+                                        size = Size(barWidth, size.height),
+                                    )
+                                }
+                                .padding(start = 8.dp, end = 6.dp, top = 3.dp, bottom = 3.dp)
+                        }
+                        highlighted -> {
+                            Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        }
+                        item.actionBufferTarget != null -> {
+                            Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .clickable { onOpenBuffer(item.actionBufferTarget) }
+                                .padding(horizontal = 6.dp, vertical = 8.dp)
+                        }
+                        else -> Modifier.fillMaxWidth()
                     }
+                    val bodyFontWeight = if (isChannelNickMention) FontWeight.Bold else FontWeight.Normal
 
                     Row(
-                        modifier = rowModifier,
+                        modifier = baseRowModifier,
                         verticalAlignment = Alignment.Top,
                     ) {
                         if (displaySettings.showTimestamps) {
@@ -377,13 +488,16 @@ private fun BufferFeedPane(
                             Spacer(Modifier.width(6.dp))
                         }
                         when (item.messageType) {
-                            "JOIN", "PART", "KICK", "QUIT", "NOTICE" -> {
+                            "JOIN", "PART", "KICK", "QUIT", "NOTICE", "PM_NOTICE" -> {
+                                val isPmAlert = item.actionBufferTarget != null
                                 Text(
                                     text = formattedBody,
                                     fontSize = msgFontSize,
                                     fontFamily = fontFamily,
-                                    fontStyle = FontStyle.Italic,
-                                    color = systemEventColor,
+                                    fontStyle = if (isPmAlert) FontStyle.Normal else FontStyle.Italic,
+                                    fontWeight = if (isPmAlert) FontWeight.SemiBold else FontWeight.Normal,
+                                    textDecoration = if (isPmAlert) TextDecoration.Underline else TextDecoration.None,
+                                    color = if (isPmAlert) accentNickColor else systemEventColor,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -401,6 +515,7 @@ private fun BufferFeedPane(
                                     fontSize = msgFontSize,
                                     fontFamily = fontFamily,
                                     fontStyle = FontStyle.Italic,
+                                    fontWeight = bodyFontWeight,
                                     color = defaultFg,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -427,6 +542,7 @@ private fun BufferFeedPane(
                                     text = formattedBody,
                                     fontSize = msgFontSize,
                                     fontFamily = fontFamily,
+                                    fontWeight = bodyFontWeight,
                                     color = defaultFg,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -480,6 +596,9 @@ private fun BufferFeedPane(
                             }
                         },
                         shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
                     ) {
                         Icon(
                             imageVector = Icons.Default.KeyboardArrowDown,

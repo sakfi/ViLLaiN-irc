@@ -30,10 +30,10 @@ val hasReleaseSigning = releaseKeystoreFile != null &&
 
 val resolvedVersionName: String = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() }
     ?: System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
-    ?: "1.1.0"
+    ?: "1.2.0"
 val resolvedVersionCode: Int = (project.findProperty("versionCode") as String?)?.toIntOrNull()
     ?: System.getenv("VERSION_CODE")?.toIntOrNull()
-    ?: 7
+    ?: 8
 
 android {
     namespace = "com.villain.mirc"
@@ -89,6 +89,10 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
@@ -122,7 +126,13 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core.ktx)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }

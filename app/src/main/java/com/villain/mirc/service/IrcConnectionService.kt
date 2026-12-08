@@ -79,6 +79,7 @@ class IrcConnectionService : Service() {
     private val lastActiveNetwork = AtomicReference<Network?>(null)
     private val isStopping = AtomicBoolean(false)
     private val alertNotificationSeq = AtomicInteger(2000)
+    internal val foregroundNotificationPosts = AtomicInteger(0)
 
     private val wakeLockLock = Any()
     private var reconnectWakeLock: PowerManager.WakeLock? = null
@@ -332,15 +333,18 @@ class IrcConnectionService : Service() {
                 if (!prefs.loggingEnabled) return@collect
 
                 val entity = when (event) {
-                    is IrcEvent.PrivMsg -> ChatMessageEntity(
-                        serverId = event.serverId,
-                        bufferName = event.target,
-                        senderNick = event.senderNick,
-                        senderHost = event.senderHost,
-                        content = event.message,
-                        messageType = if (event.isAction) "ACTION" else "PRIVMSG",
-                        timestampMillis = event.timestampMillis,
-                    )
+                    is IrcEvent.PrivMsg -> {
+                        val isChan = event.target.startsWith("#") || event.target.startsWith("&")
+                        ChatMessageEntity(
+                            serverId = event.serverId,
+                            bufferName = if (isChan) event.target else event.senderNick,
+                            senderNick = event.senderNick,
+                            senderHost = event.senderHost,
+                            content = event.message,
+                            messageType = if (event.isAction) "ACTION" else "PRIVMSG",
+                            timestampMillis = event.timestampMillis,
+                        )
+                    }
                     is IrcEvent.Notice -> ChatMessageEntity(
                         serverId = event.serverId,
                         bufferName = event.target,
@@ -472,6 +476,7 @@ class IrcConnectionService : Service() {
                 .collect { model ->
                     if (isStopping.get()) return@collect
                     val nm = getSystemService(NotificationManager::class.java)
+                    foregroundNotificationPosts.incrementAndGet()
                     runCatching { nm.notify(NOTIFICATION_ID, buildNotification(model.summary)) }
                 }
         }

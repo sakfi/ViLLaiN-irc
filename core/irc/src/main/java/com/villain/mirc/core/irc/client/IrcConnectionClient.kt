@@ -246,6 +246,7 @@ class IrcConnectionClient(
                                 serverId = config.serverId,
                                 reason = lastServerError ?: "Connection closed by remote host",
                                 willReconnect = willRetry,
+                                userInitiated = false,
                             )
                         )
                         if (willRetry) {
@@ -310,6 +311,7 @@ class IrcConnectionClient(
                                 serverId = config.serverId,
                                 reason = lastServerError ?: e.message ?: e::class.java.simpleName,
                                 willReconnect = willRetry,
+                                userInitiated = false,
                             )
                         )
                         if (willRetry) {
@@ -349,7 +351,14 @@ class IrcConnectionClient(
         connectionJob?.cancel()
         connectionJob = null
         stateTracker.updateStatus(config.serverId, ConnectionStatus.DISCONNECTED)
-        eventBus.emit(IrcEvent.Disconnected(config.serverId, effectiveReason, willReconnect = false))
+        eventBus.emit(
+            IrcEvent.Disconnected(
+                serverId = config.serverId,
+                reason = effectiveReason,
+                willReconnect = false,
+                userInitiated = true,
+            )
+        )
     }
 
     /**

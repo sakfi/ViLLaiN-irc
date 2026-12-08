@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -119,5 +120,77 @@ class IrcConnectionManagerTest {
         assertFalse("Finished non-reconnecting client should be pruned", manager.hasActiveClients())
         assertEquals(0, manager.activeClientCountForTest())
         assertEquals(1, createdCount.get())
+    }
+
+    @Test
+    fun disconnectEmitsUserInitiatedTrueWhileUnexpectedDropEmitsUserInitiatedFalse() = runBlocking {
+        val eventBus = IrcEventBus()
+        val stateTracker = IrcStateTracker()
+        val manager = IrcConnectionManager(eventBus, stateTracker)
+
+        val disconnects = java.util.Collections.synchronizedList(mutableListOf<com.villain.mirc.core.irc.IrcEvent.Disconnected>())
+        val collectJob = launch(Dispatchers.Default) {
+            eventBus.events.collect { ev ->
+                if (ev is com.villain.mirc.core.irc.IrcEvent.Disconnected) {
+                    disconnects.add(ev)
+                }
+            }
+        }
+
+        val attempt = AtomicInteger(0)
+        val firstDropDone = CompletableDeferred<Unit>()
+        val holdSecondSession = CompletableDeferred<Unit>()
+
+        manager.clientFactory = { cfg, creds ->
+            IrcConnectionClient(
+                config = cfg,
+                eventBus = eventBus,
+                stateTracker = stateTracker,
+                credentialsProvider = creds,
+                ioDispatcher = Dispatchers.IO,
+                customLineSender = {},
+                customSessionRunner = { _, _ ->
+                    if (attempt.incrementAndGet() == 1) {
+                        firstDropDone.complete(Unit)
+                        IrcConnectionClient.SessionAttemptOutcome(
+                            registered = true,
+                            error = IOException("Socket reset"),
+                        )
+                    } else {
+                        holdSecondSession.await()
+                        IrcConnectionClient.SessionAttemptOutcome(registered = true)
+                    }
+                },
+            )
+        }
+
+        try {
+            val config = testConfig(serverId = 77L, autoReconnect = true)
+            manager.connect(this, config, emptyCreds)
+            firstDropDone.await()
+
+            val deadline1 = System.currentTimeMillis() + 3_000L
+            while (disconnects.isEmpty() && System.currentTimeMillis() < deadline1) {
+                delay(kotlin.time.Duration.parse("20ms"))
+            }
+            assertTrue("Expected unexpected disconnect event", disconnects.isNotEmpty())
+            val unexpected = disconnects.first()
+            assertFalse("Unexpected drop must have userInitiated=false", unexpected.userInitiated)
+            assertTrue("Auto-reconnect drop must have willReconnect=true", unexpected.willReconnect)
+
+            // Now perform an intentional user disconnect
+            manager.disconnect(serverId = 77L, reason = "Bye")
+            val deadline2 = System.currentTimeMillis() + 3_000L
+            while (disconnects.none { it.userInitiated } && System.currentTimeMillis() < deadline2) {
+                delay(kotlin.time.Duration.parse("20ms"))
+            }
+            val intentional = disconnects.last { it.userInitiated }
+            assertTrue("Intentional disconnect must have userInitiated=true", intentional.userInitiated)
+            assertFalse("Intentional disconnect must have willReconnect=false", intentional.willReconnect)
+        } finally {
+            holdSecondSession.complete(Unit)
+            manager.disconnectAll("cleanup")
+            collectJob.cancel()
+        }
     }
 }

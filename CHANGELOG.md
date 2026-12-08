@@ -2,6 +2,26 @@
 
 All notable changes to **ViLLaiN Irc Android** are documented in this file.
 
+## [v1.2.0] - 2026-12-08
+
+### Added
+- **Drawer Long-Press Context Menus:** Added long-press context menus (`Whois`, `Ignore / Defense`, `Clear Buffer Logs`, `Close PM`, `Part & Close Channel`, `Reconnect / Disconnect`, `Remove Server`) across left-drawer Server, Status, Channel, and PM tabs.
+- **PM Unread Badges & In-Channel Alerts:** Added per-buffer unread PM counter badges (`1`, `3`, `9+`) on drawer tabs and a one-time tappable in-channel notice (`"* <nick> sent you a new message"`) throttled until the PM tab is viewed.
+- **IME Auto-Scroll & Nick Mention Highlighting:** Added soft-keyboard (`IME`) viewport-shrink auto-scroll so the newest messages stay visible while typing, plus bold + crimson accent highlighting for channel messages mentioning your active nickname.
+- **Automated UI & Service Test Coverage:** Added Compose UI tests (`AccessibilityAndChatUiTest`) and Robolectric foreground service lifecycle tests (`IrcConnectionServiceLifecycleTest`).
+
+### Changed
+- **UI Architecture & Recomposition Isolation:**
+  - Decomposed `MainViewModel` into four focused state holders (`ChatBufferStateHolder`, `ServerSettingsStateHolder`, `DccAndUpdateStateHolder`, `ScriptingAndDefenseStateHolder`).
+  - Localized `collectAsStateWithLifecycle()` into leaf host composables (`TopBarStatusTitleHost`, `ChatPaneHost`, `DefenseRadarPaneHost`, `NicklistPaneHost`, `DrawerSidebarHost`, `SettingsPaneHost`) backed by `@Immutable` state contracts (`ShellModels.kt`), eliminating root recomposition fan-out.
+  - Modularized `SettingsScreen` into independent section composables (`SettingsSections.kt`, `SettingsComponents.kt`).
+- **Accessibility Polish:** Merged TalkBack focus semantics (`Modifier.toggleable` / `Modifier.selectable`) across settings switches, mode checkboxes, and choice dialogs; enforced `48dp` minimum touch targets; and added `LiveRegionMode.Polite` announcements for status banners and `"Jump to Latest"`.
+
+### Fixed
+- **PM Session Lifecycle & History Backfill:** Automatically close open PM/query tabs on intentional disconnect (`/quit` or manual Disconnect) while preserving them across unexpected drops and auto-reconnects; fixed missing PM history when switching from channels by persisting incoming PMs under sender nick, normalizing buffer keys case-insensitively, and backfilling persisted Room messages on tab switch.
+
+---
+
 ## [v1.1.0] - 2026-12-03
 
 ### Added

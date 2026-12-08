@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,14 +31,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,108 +85,47 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowWidthSizeClass
+import com.villain.mirc.BufferKey
 import com.villain.mirc.BuildConfig
-import com.villain.mirc.ImportUiState
 import com.villain.mirc.R
-import com.villain.mirc.core.irc.dcc.DccTransferItem
 import com.villain.mirc.core.irc.state.ConnectionStatus
 import com.villain.mirc.core.irc.state.ServerRuntimeState
-import com.villain.mirc.core.scripting.defense.ActiveTimedBan
-import com.villain.mirc.core.scripting.defense.ThreatRadarEntry
-import com.villain.mirc.core.scripting.defense.UdsConfig
-import com.villain.mirc.core.storage.db.entity.IgnoreRuleEntity
 import com.villain.mirc.core.storage.db.entity.ServerEntity
-import com.villain.mirc.core.storage.db.entity.WhitelistEntity
 import com.villain.mirc.core.storage.prefs.UserPreferencesSnapshot
 import com.villain.mirc.feature.chat.BufferTabItem
 import com.villain.mirc.feature.chat.ChannelAction
 import com.villain.mirc.feature.chat.ChannelActionSheet
-import com.villain.mirc.feature.chat.ChannelActionState
 import com.villain.mirc.feature.chat.ChatDisplaySettings
-import com.villain.mirc.feature.chat.ChatLineItem
 import com.villain.mirc.feature.chat.ChatWorkspace
 import com.villain.mirc.feature.chat.LogSearchSheet
-import com.villain.mirc.feature.chat.MslConsoleUiEntry
-import com.villain.mirc.feature.chat.MslScriptUiItem
 import com.villain.mirc.feature.chat.NickAction
-import com.villain.mirc.feature.chat.NickActionContext
 import com.villain.mirc.feature.chat.NickActionPayload
 import com.villain.mirc.feature.chat.NickActionSheet
 import com.villain.mirc.feature.chat.ScriptManagerSheet
 import com.villain.mirc.feature.defense.DefenseRadarScreen
 import com.villain.mirc.update.GitHubReleaseParser
 import com.villain.mirc.update.UpdateState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VillainShellScreen(
-    prefs: UserPreferencesSnapshot,
-    servers: List<ServerEntity>,
-    selectedServerId: Long,
-    ignores: List<IgnoreRuleEntity>,
-    whitelist: List<WhitelistEntity>,
-    autoOpNicks: Set<String>,
-    mimicTarget: String?,
-    vaultEntries: List<String>,
-    serverIdsWithPassword: Set<Long>,
-    isAway: Boolean,
+    stateSources: ShellStateSources,
     batteryOptimizationIgnored: Boolean,
-    runtimeStates: Map<Long, ServerRuntimeState>,
-    udsConfig: UdsConfig,
-    radarEntries: List<ThreatRadarEntry>,
-    activeBans: List<ActiveTimedBan>,
-    dccTransfers: List<DccTransferItem>,
-    buffers: List<BufferTabItem>,
-    activeBuffer: String,
-    messagesByBuffer: Map<String, List<ChatLineItem>>,
-    ignoreCount: Int,
-    importState: ImportUiState,
-    searchResults: List<ChatLineItem>,
-    exportStatus: String?,
-    showBatteryPrompt: Boolean,
-    settingsCallbacks: SettingsCallbacks,
-    onRequestBatteryExemption: () -> Unit,
-    onDismissBatteryPrompt: () -> Unit,
-    onSelectServer: (Long) -> Unit,
-    onConnectServer: (Long) -> Unit,
-    onDisconnectServer: (Long) -> Unit,
-    onSelectBuffer: (String) -> Unit,
-    onSendInput: (String, String) -> Unit,
-    onBuildNickActionContext: (nick: String, channel: String) -> NickActionContext,
-    onNickAction: (nick: String, channel: String, payload: NickActionPayload) -> Unit,
-    onBuildChannelActionState: (channel: String) -> ChannelActionState,
-    onChannelAction: (channel: String, action: ChannelAction) -> Unit,
-    onSearchLogs: (query: String, channelFilter: String?) -> Unit,
-    onExportTodayLogs: () -> Unit,
-    onExportChannelLogs: (channel: String) -> Unit,
-    onUpdateUdsConfig: ((UdsConfig) -> UdsConfig) -> Unit,
-    onClearRadarEntry: (String) -> Unit,
-    onClearAllRadar: () -> Unit,
-    onUnbanNow: (ActiveTimedBan) -> Unit,
-    onAcceptDccDownload: (Long) -> Unit,
-    onRejectDccTransfer: (Long) -> Unit,
-    onSendPassiveDcc: (String) -> Unit,
-    mslScripts: List<MslScriptUiItem>,
-    mslConsoleLogs: List<MslConsoleUiEntry>,
-    onImportMslScript: () -> Unit,
-    onToggleMslScript: (scriptId: String, enabled: Boolean) -> Unit,
-    onReloadMslScript: (scriptId: String) -> Unit,
-    onSaveMslScriptSource: (scriptId: String, newSource: String) -> Unit,
-    onDeleteMslScript: (scriptId: String) -> Unit,
-    onClearMslConsole: () -> Unit,
-    updateState: UpdateState,
-    showStartupUpdatePopup: Boolean,
-    onDownloadUpdate: (UpdateState.UpdateAvailable) -> Unit,
-    onInstallUpdate: (Uri) -> Unit,
-    onDismissUpdatePopup: (dismissTag: String?) -> Unit,
-    onExitApp: () -> Unit,
+    actions: ShellActions,
 ) {
     val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
     val isCompact = windowSizeClass.windowWidthSizeClass == WindowWidthSizeClass.COMPACT
@@ -187,199 +139,72 @@ fun VillainShellScreen(
     var showScriptManager by remember { mutableStateOf(false) }
     var showRadar by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var openServersOnSettingsStart by remember { mutableStateOf(false) }
     var selectedNickForAction by remember { mutableStateOf<String?>(null) }
     var selectedChannelForAction by remember { mutableStateOf<String?>(null) }
+    var drawerContextTarget by remember { mutableStateOf<DrawerContextTarget?>(null) }
+    var serverPendingDelete by remember { mutableStateOf<ServerEntity?>(null) }
     var pendingInsertText by remember { mutableStateOf<String?>(null) }
     var showExitConfirmDialog by remember { mutableStateOf(false) }
 
     BackHandler(enabled = showSettings) {
         showSettings = false
+        openServersOnSettingsStart = false
     }
 
     BackHandler(enabled = !showSettings && showRadar) {
         showRadar = false
     }
 
-    val selectedServer = remember(servers, selectedServerId) {
-        servers.firstOrNull { it.id == selectedServerId } ?: servers.firstOrNull()
-    }
-    val selectedRuntime = runtimeStates[selectedServerId]
-    val selectedStatus = selectedRuntime?.status ?: ConnectionStatus.DISCONNECTED
-    val isSelectedConnected = selectedStatus == ConnectionStatus.REGISTERED || selectedStatus == ConnectionStatus.CONNECTED
-    val selectedNetworkName = selectedRuntime?.networkName?.ifBlank { null }
-        ?: selectedServer?.network
-        ?: ""
-
-    val activeNicks = remember(runtimeStates, selectedServerId, activeBuffer) {
-        if (activeBuffer.isBlank()) {
-            emptyList()
-        } else {
-            runtimeStates[selectedServerId]
-                ?.channels
-                ?.get(activeBuffer.lowercase())
-                ?.users
-                ?.values
-                ?.asSequence()
-                ?.map { it.displayName }
-                ?.sortedWith(
-                    compareBy<String>(
-                        { nickPrefixRank(it) },
-                        { it.trimStart('~', '&', '@', '%', '+').lowercase() },
-                    )
-                )
-                ?.toList()
-                .orEmpty()
-        }
-    }
-
-    val activeNick = remember(runtimeStates, selectedServerId, prefs.defaultNick) {
-        runtimeStates[selectedServerId]
-            ?.currentNick
-            ?.ifBlank { null }
-            ?: prefs.defaultNick
-    }
-
-    val activePort = selectedRuntime?.activePort ?: selectedServer?.port
-    val endpointLabel = selectedServer?.let { srv ->
-        val portNum = activePort ?: srv.port
-        "${selectedNetworkName.ifBlank { srv.network }} (${srv.host}:$portNum)"
-    } ?: selectedNetworkName.ifBlank { "IRC" }
-
-    val topBarSubtitle = when {
-        showRadar -> "@UDS_Radar"
-        activeBuffer.isNotBlank() -> {
-            val portSuffix = activePort?.let { " • :$it" }.orEmpty()
-            "$activeBuffer$portSuffix"
-        }
-        selectedStatus == ConnectionStatus.REGISTERED -> "Connected • $endpointLabel"
-        selectedStatus == ConnectionStatus.CONNECTING || selectedStatus == ConnectionStatus.CONNECTED ->
-            "Connecting • $endpointLabel"
-        else -> "Disconnected • $endpointLabel"
-    }
-    val canOpenChannelActions = !showRadar && (activeBuffer.startsWith("#") || activeBuffer.startsWith("&"))
-
     if (showSettings) {
-        val wiredCallbacks = remember(settingsCallbacks) {
-            settingsCallbacks.copy(
-                onOpenLogSearch = {
-                    logSearchChannelFilter = null
-                    showLogSearch = true
-                },
-                onOpenDefenseRadar = {
-                    showSettings = false
-                    showRadar = true
-                },
-                onOpenDccTransfers = {
-                    showDccSheet = true
-                },
-                onOpenScriptManager = {
-                    showScriptManager = true
-                },
-            )
-        }
-        SettingsScreen(
-            prefs = prefs,
-            servers = servers,
-            ignores = ignores,
-            whitelist = whitelist,
-            vaultEntries = vaultEntries,
-            serverIdsWithPassword = serverIdsWithPassword,
-            isAway = isAway,
+        SettingsPaneHost(
+            stateSources = stateSources,
             batteryOptimizationIgnored = batteryOptimizationIgnored,
-            dccTransferCount = dccTransfers.size,
-            radarEntryCount = radarEntries.size,
-            activeBanCount = activeBans.size,
-            mslScriptCount = mslScripts.size,
-            mslActiveScriptCount = mslScripts.count { it.enabled },
-            importState = importState,
-            updateState = updateState,
-            callbacks = wiredCallbacks,
-            onClose = { showSettings = false },
+            actions = actions,
+            openServersOnStart = openServersOnSettingsStart,
+            onOpenLogSearch = {
+                logSearchChannelFilter = null
+                showLogSearch = true
+            },
+            onOpenDefenseRadar = {
+                showSettings = false
+                showRadar = true
+            },
+            onOpenDccTransfers = { showDccSheet = true },
+            onOpenScriptManager = { showScriptManager = true },
+            onClose = {
+                showSettings = false
+                openServersOnSettingsStart = false
+            },
         )
     } else {
-        val displaySettings = remember(prefs, activeNick, activeNicks) {
-            ChatDisplaySettings(
-                showUnreadMarker = prefs.showUnreadMarker,
-                showTimestamps = prefs.showTimestamps,
-                timestampFormat = prefs.timestampFormat,
-                fontSizeSp = prefs.messageFontSizeSp,
-                fontFamilyName = prefs.messageFontFamily.name,
-                messageSpacingDp = prefs.messageSpacingDp,
-                renderMircColors = prefs.renderMircColors,
-                colorizeNicks = prefs.colorizeNicks,
-                showSendButton = prefs.showSendButton,
-                enterKeySends = prefs.enterKeySends,
-                highlightWords = prefs.highlightWords,
-                currentNick = activeNick,
-                nickCompleteEnabled = prefs.nickCompleteEnabled,
-                nickCompleteSuffix = prefs.nickCompleteSuffix,
-                activeNicks = activeNicks,
-                hasDarkWallpaperScrim = prefs.wallpaperOverlayEnabled,
-            )
-        }
-
         val contentBody: @Composable () -> Unit = {
-            val wallpaperOpacity = if (prefs.wallpaperOverlayEnabled) {
-                prefs.wallpaperAlpha.coerceIn(0f, 1f)
-            } else {
-                0f
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(if (prefs.wallpaperOverlayEnabled) Color.Black else Color.Transparent),
-            ) {
-                if (prefs.wallpaperOverlayEnabled) {
-                    if (wallpaperOpacity > 0f) {
-                        Image(
-                            painter = painterResource(id = R.drawable.bg_villain_wallpaper),
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            alignment = Alignment.Center,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 1f - wallpaperOpacity)),
-                    )
-                }
-
+            WallpaperBackgroundHost(stateSources = stateSources) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    if (showBatteryPrompt) {
-                        Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                            BatteryOptimizationCard(
-                                onAllow = onRequestBatteryExemption,
-                                onDismiss = onDismissBatteryPrompt,
-                            )
-                        }
-                    }
+                    BatteryPromptHost(
+                        stateSources = stateSources,
+                        batteryOptimizationIgnored = batteryOptimizationIgnored,
+                        onAllow = actions.onRequestBatteryExemption,
+                        onDismiss = actions.onDismissBatteryPrompt,
+                    )
 
                     if (showRadar) {
-                        DefenseRadarScreen(
-                            config = udsConfig,
-                            radarEntries = radarEntries,
-                            activeBans = activeBans,
-                            onUpdateConfig = onUpdateUdsConfig,
-                            onClearEntry = onClearRadarEntry,
-                            onClearAll = onClearAllRadar,
-                            onUnbanNow = onUnbanNow,
+                        DefenseRadarPaneHost(
+                            stateSources = stateSources,
+                            actions = actions,
                             modifier = Modifier.weight(1f),
                         )
                     } else {
-                        ChatWorkspace(
-                            buffers = buffers,
-                            activeBufferName = activeBuffer,
-                            messagesByBuffer = messagesByBuffer,
-                            showUnreadMarker = prefs.showUnreadMarker,
-                            onSendInput = onSendInput,
-                            onNickClicked = { selectedNickForAction = it },
-                            displaySettings = displaySettings,
-                            isConnected = isSelectedConnected,
-                            selectedNetworkName = selectedNetworkName,
+                        ChatPaneHost(
+                            stateSources = stateSources,
+                            actions = actions,
                             pendingInsertText = pendingInsertText,
                             onPendingInsertConsumed = { pendingInsertText = null },
+                            onNickClicked = { selectedNickForAction = it },
+                            onOpenBuffer = { targetBuf ->
+                                showRadar = false
+                                actions.onSelectBuffer(targetBuf)
+                            },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -388,47 +213,11 @@ fun VillainShellScreen(
         }
 
         val topBarTitle: @Composable () -> Unit = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = if (canOpenChannelActions) {
-                    Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { selectedChannelForAction = activeBuffer }
-                        .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
-                } else {
-                    Modifier
-                },
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.bg_villain_icon),
-                    contentDescription = "ViLLaiN Logo",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(8.dp)),
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(verticalArrangement = Arrangement.Center) {
-                    Text(
-                        text = "ViLLaiN mIRC",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = topBarSubtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (canOpenChannelActions) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            TopBarStatusTitleHost(
+                stateSources = stateSources,
+                showRadar = showRadar,
+                onOpenChannelActions = { chan -> selectedChannelForAction = chan },
+            )
         }
 
         val topBarActions: @Composable () -> Unit = {
@@ -437,33 +226,27 @@ fun VillainShellScreen(
                     logSearchChannelFilter = null
                     showLogSearch = true
                 },
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
             ) {
                 Icon(Icons.Default.Search, contentDescription = "Search & Export Logs")
             }
             if (isCompact) {
-                IconButton(onClick = { showNickSheet = true }) {
+                IconButton(
+                    onClick = { showNickSheet = true },
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                ) {
                     Icon(Icons.Default.Group, contentDescription = "Nicklist")
                 }
             }
         }
 
         val sidebar: @Composable () -> Unit = {
-            ServerChannelSidebar(
-                servers = servers,
-                selectedServerId = selectedServerId,
-                selectedNetworkName = selectedNetworkName,
-                isSelectedConnected = isSelectedConnected,
-                runtimeStates = runtimeStates,
-                buffers = buffers,
-                activeBuffer = activeBuffer,
-                favoriteChannels = prefs.favoriteChannels,
-                ignoreCount = ignoreCount,
-                vaultCount = vaultEntries.size,
-                onSelectServer = onSelectServer,
-                onConnectServer = onConnectServer,
-                onDisconnectServer = onDisconnectServer,
+            DrawerSidebarHost(
+                stateSources = stateSources,
+                actions = actions,
                 onOpenSettings = {
                     if (isCompact) scope.launch { drawerState.close() }
+                    openServersOnSettingsStart = false
                     showSettings = true
                 },
                 onExitApp = {
@@ -472,12 +255,20 @@ fun VillainShellScreen(
                 },
                 onSelectBuffer = { buf ->
                     showRadar = false
-                    onSelectBuffer(buf)
+                    actions.onSelectBuffer(buf)
                     if (isCompact) scope.launch { drawerState.close() }
                 },
                 onLongPressChannel = { chan ->
                     if (isCompact) scope.launch { drawerState.close() }
-                    selectedChannelForAction = chan
+                    drawerContextTarget = DrawerContextTarget.ChannelBuffer(chan)
+                },
+                onLongPressPm = { nick ->
+                    if (isCompact) scope.launch { drawerState.close() }
+                    drawerContextTarget = DrawerContextTarget.PmBuffer(nick)
+                },
+                onLongPressServerStatus = { server ->
+                    if (isCompact) scope.launch { drawerState.close() }
+                    drawerContextTarget = DrawerContextTarget.ServerStatus(server)
                 },
             )
         }
@@ -520,8 +311,8 @@ fun VillainShellScreen(
 
             if (showNickSheet) {
                 ModalBottomSheet(onDismissRequest = { showNickSheet = false }) {
-                    NicklistPanel(
-                        nicks = activeNicks,
+                    NicklistPaneHost(
+                        stateSources = stateSources,
                         onNickClick = { nick ->
                             showNickSheet = false
                             selectedNickForAction = nick
@@ -558,8 +349,8 @@ fun VillainShellScreen(
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) { contentBody() }
                     VerticalDivider()
                     Surface(modifier = Modifier.width(210.dp).fillMaxHeight()) {
-                        NicklistPanel(
-                            nicks = activeNicks,
+                        NicklistPaneHost(
+                            stateSources = stateSources,
                             onNickClick = { selectedNickForAction = it },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -569,119 +360,102 @@ fun VillainShellScreen(
         }
     }
 
-    // Modal Action & Tool Sheets (rendered outside Settings/Chat branch so they work from both)
+    // Modal Action & Tool Sheets (localized collectors: only active when visible)
     selectedNickForAction?.let { nick ->
-        val nickContext = remember(
-            nick,
-            activeBuffer,
-            runtimeStates,
-            ignores,
-            whitelist,
-            autoOpNicks,
-            mimicTarget,
-            prefs.notifyNicks,
-            mslScripts,
-        ) {
-            onBuildNickActionContext(nick, activeBuffer)
-        }
-        NickActionSheet(
-            contextInfo = nickContext,
-            confirmBeforeKickBan = prefs.confirmBeforeKickBan,
-            onAction = { payload ->
-                when (payload.action) {
-                    NickAction.MENTION -> {
-                        pendingInsertText = "${nickContext.cleanNick}${prefs.nickCompleteSuffix}"
-                    }
-                    NickAction.DCC_SEND -> {
-                        onSendPassiveDcc(nickContext.cleanNick)
-                    }
-                    else -> {
-                        onNickAction(nick, activeBuffer, payload)
-                    }
-                }
-            },
+        NickActionSheetHost(
+            nick = nick,
+            stateSources = stateSources,
+            actions = actions,
+            onMentionInsert = { text -> pendingInsertText = text },
             onDismiss = { selectedNickForAction = null },
         )
     }
 
     selectedChannelForAction?.let { chan ->
-        val channelState = remember(
-            chan,
-            runtimeStates,
-            buffers,
-            prefs.bookmarkedChannels,
-            prefs.favoriteChannels,
-            prefs.channelNotes,
-            prefs.blacklistedChannels,
-            mslScripts,
-        ) {
-            onBuildChannelActionState(chan)
-        }
-        ChannelActionSheet(
-            state = channelState,
-            onAction = { action ->
-                when (action) {
-                    ChannelAction.SearchHistory -> {
-                        logSearchChannelFilter = chan
-                        showLogSearch = true
-                    }
-                    ChannelAction.ExportLog -> {
-                        onExportChannelLogs(chan)
-                    }
-                    else -> {
-                        onChannelAction(chan, action)
-                    }
-                }
+        ChannelActionSheetHost(
+            channel = chan,
+            stateSources = stateSources,
+            actions = actions,
+            onOpenSearchHistory = {
+                logSearchChannelFilter = chan
+                showLogSearch = true
             },
             onDismiss = { selectedChannelForAction = null },
         )
     }
 
     if (showLogSearch) {
-        LogSearchSheet(
-            results = searchResults,
-            exportStatus = exportStatus,
-            onSearch = onSearchLogs,
-            onExportTodayLogs = onExportTodayLogs,
-            onExportChannelLogs = onExportChannelLogs,
+        LogSearchSheetHost(
+            stateSources = stateSources,
+            actions = actions,
+            initialChannelFilter = logSearchChannelFilter,
             onDismiss = {
                 showLogSearch = false
                 logSearchChannelFilter = null
             },
-            initialChannelFilter = logSearchChannelFilter,
         )
     }
 
     if (showDccSheet) {
-        DccTransfersSheet(
-            transfers = dccTransfers,
-            onAcceptDownload = onAcceptDccDownload,
-            onRejectTransfer = onRejectDccTransfer,
-            onSendPassiveFile = onSendPassiveDcc,
+        DccTransfersSheetHost(
+            stateSources = stateSources,
+            actions = actions,
             onDismiss = { showDccSheet = false },
         )
     }
 
     if (showScriptManager) {
-        ScriptManagerSheet(
-            scripts = mslScripts,
-            consoleLogs = mslConsoleLogs,
-            onImportScript = onImportMslScript,
-            onToggleScript = onToggleMslScript,
-            onReloadScript = onReloadMslScript,
-            onSaveScriptSource = onSaveMslScriptSource,
-            onDeleteScript = onDeleteMslScript,
-            onClearConsole = onClearMslConsole,
+        ScriptManagerSheetHost(
+            stateSources = stateSources,
+            actions = actions,
             onDismiss = { showScriptManager = false },
         )
     }
 
-    if (showStartupUpdatePopup) {
-        StartupUpdateAvailableDialog(
-            updateState = updateState,
-            onDownload = onDownloadUpdate,
-            onInstall = onInstallUpdate,
-            onLater = { tag -> onDismissUpdatePopup(tag) },
+    StartupUpdateDialogHost(
+        stateSources = stateSources,
+        actions = actions,
+    )
+
+    drawerContextTarget?.let { target ->
+        DrawerContextSheetHost(
+            target = target,
+            stateSources = stateSources,
+            actions = actions,
+            onDismiss = { drawerContextTarget = null },
+            onOpenNickDefense = { nick ->
+                drawerContextTarget = null
+                selectedNickForAction = nick
+            },
+            onOpenChannelModes = { channel ->
+                drawerContextTarget = null
+                selectedChannelForAction = channel
+            },
+            onOpenServerSettings = { serverId ->
+                drawerContextTarget = null
+                actions.onSelectServer(serverId)
+                openServersOnSettingsStart = true
+                showSettings = true
+            },
+            onRequestRemoveServer = { server ->
+                drawerContextTarget = null
+                if (server.id > 0L) {
+                    serverPendingDelete = server
+                } else {
+                    actions.onDisconnectServer(server.id)
+                }
+            },
+        )
+    }
+
+    serverPendingDelete?.let { server ->
+        RemoveServerConfirmationDialog(
+            server = server,
+            onDismiss = { serverPendingDelete = null },
+            onConfirmRemove = {
+                serverPendingDelete = null
+                actions.settingsCallbacks.onDeleteServer(server.id)
+            },
         )
     }
 
@@ -690,10 +464,864 @@ fun VillainShellScreen(
             onDismiss = { showExitConfirmDialog = false },
             onConfirmExit = {
                 showExitConfirmDialog = false
-                onExitApp()
+                actions.onExitApp()
             },
         )
     }
+}
+
+// =========================================================================
+// Localized State-Collector Hosts (prevent root recomposition fan-out)
+// =========================================================================
+
+@Composable
+private fun WallpaperBackgroundHost(
+    stateSources: ShellStateSources,
+    content: @Composable () -> Unit,
+) {
+    val wallpaperFlow = remember(stateSources) {
+        stateSources.preferences
+            .map { it.wallpaperOverlayEnabled to it.wallpaperAlpha }
+            .distinctUntilChanged()
+    }
+    val wallpaperState by wallpaperFlow.collectAsStateWithLifecycle(initialValue = false to 0.25f)
+    val (enabled, alpha) = wallpaperState
+    val wallpaperOpacity = if (enabled) alpha.coerceIn(0f, 1f) else 0f
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (enabled) Color.Black else Color.Transparent),
+    ) {
+        if (enabled) {
+            if (wallpaperOpacity > 0f) {
+                Image(
+                    painter = painterResource(id = R.drawable.bg_villain_wallpaper),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 1f - wallpaperOpacity)),
+            )
+        }
+        content()
+    }
+}
+
+@Composable
+private fun BatteryPromptHost(
+    stateSources: ShellStateSources,
+    batteryOptimizationIgnored: Boolean,
+    onAllow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val dismissedFlow = remember(stateSources) {
+        stateSources.preferences.map { it.batteryPromptDismissed }.distinctUntilChanged()
+    }
+    val dismissed by dismissedFlow.collectAsStateWithLifecycle(initialValue = true)
+    if (!dismissed && !batteryOptimizationIgnored) {
+        Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+            BatteryOptimizationCard(onAllow = onAllow, onDismiss = onDismiss)
+        }
+    }
+}
+
+@Composable
+private fun TopBarStatusTitleHost(
+    stateSources: ShellStateSources,
+    showRadar: Boolean,
+    onOpenChannelActions: (String) -> Unit,
+) {
+    val servers by stateSources.servers.collectAsStateWithLifecycle()
+    val selectedServerId by stateSources.selectedServerId.collectAsStateWithLifecycle()
+    val runtimeStates by stateSources.runtimeStates.collectAsStateWithLifecycle()
+    val activeBuffer by stateSources.activeBuffer.collectAsStateWithLifecycle()
+
+    val shellState = remember(servers, selectedServerId, runtimeStates, activeBuffer) {
+        buildShellUiState(servers, selectedServerId, runtimeStates, activeBuffer)
+    }
+
+    val topBarSubtitle = when {
+        showRadar -> "@UDS_Radar"
+        shellState.activeBuffer.isNotBlank() -> {
+            val portSuffix = shellState.activePort?.let { " • :$it" }.orEmpty()
+            "${shellState.activeBuffer}$portSuffix"
+        }
+        shellState.selectedStatus == ConnectionStatus.REGISTERED -> "Connected • ${shellState.endpointLabel}"
+        shellState.selectedStatus == ConnectionStatus.CONNECTING || shellState.selectedStatus == ConnectionStatus.CONNECTED ->
+            "Connecting • ${shellState.endpointLabel}"
+        else -> "Disconnected • ${shellState.endpointLabel}"
+    }
+    val canOpenChannelActions = !showRadar &&
+        (shellState.activeBuffer.startsWith("#") || shellState.activeBuffer.startsWith("&"))
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = if (canOpenChannelActions) {
+            Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { onOpenChannelActions(shellState.activeBuffer) }
+                .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
+        } else {
+            Modifier.defaultMinSize(minHeight = 48.dp)
+        },
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.bg_villain_icon),
+            contentDescription = "ViLLaiN Logo",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(8.dp)),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(verticalArrangement = Arrangement.Center) {
+            Text(
+                text = "ViLLaiN mIRC",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = topBarSubtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (canOpenChannelActions) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatPaneHost(
+    stateSources: ShellStateSources,
+    actions: ShellActions,
+    pendingInsertText: String?,
+    onPendingInsertConsumed: () -> Unit,
+    onNickClicked: (String) -> Unit,
+    onOpenBuffer: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val prefs by stateSources.preferences.collectAsStateWithLifecycle()
+    val servers by stateSources.servers.collectAsStateWithLifecycle()
+    val selectedServerId by stateSources.selectedServerId.collectAsStateWithLifecycle()
+    val runtimeStates by stateSources.runtimeStates.collectAsStateWithLifecycle()
+    val buffers by stateSources.buffers.collectAsStateWithLifecycle()
+    val activeBuffer by stateSources.activeBuffer.collectAsStateWithLifecycle()
+    val messagesByBuffer by stateSources.messagesByBuffer.collectAsStateWithLifecycle()
+
+    val shellState = remember(servers, selectedServerId, runtimeStates, activeBuffer) {
+        buildShellUiState(servers, selectedServerId, runtimeStates, activeBuffer)
+    }
+    val activeNicks = remember(runtimeStates, selectedServerId, activeBuffer) {
+        sortedActiveNicks(runtimeStates, selectedServerId, activeBuffer)
+    }
+    val activeNick = remember(runtimeStates, selectedServerId, prefs.defaultNick) {
+        runtimeStates[selectedServerId]?.currentNick?.ifBlank { null } ?: prefs.defaultNick
+    }
+    val displaySettings = remember(prefs, activeNick, activeNicks) {
+        ChatDisplaySettings(
+            showUnreadMarker = prefs.showUnreadMarker,
+            showTimestamps = prefs.showTimestamps,
+            timestampFormat = prefs.timestampFormat,
+            fontSizeSp = prefs.messageFontSizeSp,
+            fontFamilyName = prefs.messageFontFamily.name,
+            messageSpacingDp = prefs.messageSpacingDp,
+            renderMircColors = prefs.renderMircColors,
+            colorizeNicks = prefs.colorizeNicks,
+            showSendButton = prefs.showSendButton,
+            enterKeySends = prefs.enterKeySends,
+            highlightWords = prefs.highlightWords,
+            currentNick = activeNick,
+            nickCompleteEnabled = prefs.nickCompleteEnabled,
+            nickCompleteSuffix = prefs.nickCompleteSuffix,
+            activeNicks = activeNicks,
+            hasDarkWallpaperScrim = prefs.wallpaperOverlayEnabled,
+        )
+    }
+
+    ChatWorkspace(
+        buffers = buffers,
+        activeBufferName = activeBuffer,
+        messagesByBuffer = messagesByBuffer,
+        showUnreadMarker = prefs.showUnreadMarker,
+        onSendInput = actions.onSendInput,
+        onNickClicked = onNickClicked,
+        onOpenBuffer = onOpenBuffer,
+        displaySettings = displaySettings,
+        isConnected = shellState.isSelectedConnected,
+        selectedNetworkName = shellState.selectedNetworkName,
+        pendingInsertText = pendingInsertText,
+        onPendingInsertConsumed = onPendingInsertConsumed,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun DefenseRadarPaneHost(
+    stateSources: ShellStateSources,
+    actions: ShellActions,
+    modifier: Modifier = Modifier,
+) {
+    val udsConfig by stateSources.udsConfig.collectAsStateWithLifecycle()
+    val radarEntries by stateSources.radarEntries.collectAsStateWithLifecycle()
+    val activeBans by stateSources.activeBans.collectAsStateWithLifecycle()
+
+    DefenseRadarScreen(
+        config = udsConfig,
+        radarEntries = radarEntries,
+        activeBans = activeBans,
+        onUpdateConfig = actions.onUpdateUdsConfig,
+        onClearEntry = actions.onClearRadarEntry,
+        onClearAll = actions.onClearAllRadar,
+        onUnbanNow = actions.onUnbanNow,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun NicklistPaneHost(
+    stateSources: ShellStateSources,
+    onNickClick: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val runtimeStates by stateSources.runtimeStates.collectAsStateWithLifecycle()
+    val selectedServerId by stateSources.selectedServerId.collectAsStateWithLifecycle()
+    val activeBuffer by stateSources.activeBuffer.collectAsStateWithLifecycle()
+
+    val activeNicks = remember(runtimeStates, selectedServerId, activeBuffer) {
+        sortedActiveNicks(runtimeStates, selectedServerId, activeBuffer)
+    }
+
+    NicklistPanel(
+        nicks = activeNicks,
+        onNickClick = onNickClick,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun DrawerSidebarHost(
+    stateSources: ShellStateSources,
+    actions: ShellActions,
+    onOpenSettings: () -> Unit,
+    onExitApp: () -> Unit,
+    onSelectBuffer: (String) -> Unit,
+    onLongPressChannel: (String) -> Unit,
+    onLongPressPm: (String) -> Unit,
+    onLongPressServerStatus: (ServerEntity) -> Unit,
+) {
+    val servers by stateSources.servers.collectAsStateWithLifecycle()
+    val selectedServerId by stateSources.selectedServerId.collectAsStateWithLifecycle()
+    val runtimeStates by stateSources.runtimeStates.collectAsStateWithLifecycle()
+    val buffers by stateSources.buffers.collectAsStateWithLifecycle()
+    val activeBuffer by stateSources.activeBuffer.collectAsStateWithLifecycle()
+    val favoriteChannelsFlow = remember(stateSources) {
+        stateSources.preferences.map { it.favoriteChannels }.distinctUntilChanged()
+    }
+    val favoriteChannels by favoriteChannelsFlow.collectAsStateWithLifecycle(initialValue = emptySet())
+    val ignoreCount by stateSources.ignoreCount.collectAsStateWithLifecycle()
+    val vaultEntries by stateSources.vaultEntries.collectAsStateWithLifecycle()
+
+    val shellState = remember(servers, selectedServerId, runtimeStates, activeBuffer) {
+        buildShellUiState(servers, selectedServerId, runtimeStates, activeBuffer)
+    }
+
+    ServerChannelSidebar(
+        servers = servers,
+        selectedServerId = selectedServerId,
+        selectedNetworkName = shellState.selectedNetworkName,
+        isSelectedConnected = shellState.isSelectedConnected,
+        runtimeStates = runtimeStates,
+        buffers = buffers,
+        activeBuffer = activeBuffer,
+        favoriteChannels = favoriteChannels,
+        ignoreCount = ignoreCount,
+        vaultCount = vaultEntries.size,
+        onSelectServer = actions.onSelectServer,
+        onConnectServer = actions.onConnectServer,
+        onDisconnectServer = actions.onDisconnectServer,
+        onOpenSettings = onOpenSettings,
+        onExitApp = onExitApp,
+        onSelectBuffer = onSelectBuffer,
+        onLongPressChannel = onLongPressChannel,
+        onLongPressPm = onLongPressPm,
+        onLongPressServerStatus = onLongPressServerStatus,
+    )
+}
+
+@Composable
+private fun SettingsPaneHost(
+    stateSources: ShellStateSources,
+    batteryOptimizationIgnored: Boolean,
+    actions: ShellActions,
+    openServersOnStart: Boolean,
+    onOpenLogSearch: () -> Unit,
+    onOpenDefenseRadar: () -> Unit,
+    onOpenDccTransfers: () -> Unit,
+    onOpenScriptManager: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val prefs by stateSources.preferences.collectAsStateWithLifecycle()
+    val servers by stateSources.servers.collectAsStateWithLifecycle()
+    val ignores by stateSources.ignores.collectAsStateWithLifecycle()
+    val whitelist by stateSources.whitelist.collectAsStateWithLifecycle()
+    val vaultEntries by stateSources.vaultEntries.collectAsStateWithLifecycle()
+    val serverIdsWithPassword by stateSources.serverIdsWithPassword.collectAsStateWithLifecycle()
+    val isAway by stateSources.isAway.collectAsStateWithLifecycle()
+    val dccTransfers by stateSources.dccTransfers.collectAsStateWithLifecycle()
+    val radarEntries by stateSources.radarEntries.collectAsStateWithLifecycle()
+    val activeBans by stateSources.activeBans.collectAsStateWithLifecycle()
+    val mslScripts by stateSources.mslScripts.collectAsStateWithLifecycle()
+    val importState by stateSources.importState.collectAsStateWithLifecycle()
+    val updateState by stateSources.updateState.collectAsStateWithLifecycle()
+
+    val wiredCallbacks = remember(actions.settingsCallbacks) {
+        actions.settingsCallbacks.copy(
+            onOpenLogSearch = onOpenLogSearch,
+            onOpenDefenseRadar = onOpenDefenseRadar,
+            onOpenDccTransfers = onOpenDccTransfers,
+            onOpenScriptManager = onOpenScriptManager,
+        )
+    }
+
+    SettingsScreen(
+        prefs = prefs,
+        servers = servers,
+        ignores = ignores,
+        whitelist = whitelist,
+        vaultEntries = vaultEntries,
+        serverIdsWithPassword = serverIdsWithPassword,
+        isAway = isAway,
+        batteryOptimizationIgnored = batteryOptimizationIgnored,
+        dccTransferCount = dccTransfers.size,
+        radarEntryCount = radarEntries.size,
+        activeBanCount = activeBans.size,
+        mslScriptCount = mslScripts.size,
+        mslActiveScriptCount = mslScripts.count { it.enabled },
+        importState = importState,
+        updateState = updateState,
+        callbacks = wiredCallbacks,
+        onClose = onClose,
+        openServersOnStart = openServersOnStart,
+    )
+}
+
+@Composable
+private fun NickActionSheetHost(
+    nick: String,
+    stateSources: ShellStateSources,
+    actions: ShellActions,
+    onMentionInsert: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val prefs by stateSources.preferences.collectAsStateWithLifecycle()
+    val activeBuffer by stateSources.activeBuffer.collectAsStateWithLifecycle()
+    val runtimeStates by stateSources.runtimeStates.collectAsStateWithLifecycle()
+    val ignores by stateSources.ignores.collectAsStateWithLifecycle()
+    val whitelist by stateSources.whitelist.collectAsStateWithLifecycle()
+    val autoOpNicks by stateSources.autoOpNicks.collectAsStateWithLifecycle()
+    val mimicTarget by stateSources.mimicTarget.collectAsStateWithLifecycle()
+    val mslScripts by stateSources.mslScripts.collectAsStateWithLifecycle()
+
+    val nickContext = remember(
+        nick,
+        activeBuffer,
+        runtimeStates,
+        ignores,
+        whitelist,
+        autoOpNicks,
+        mimicTarget,
+        prefs.notifyNicks,
+        mslScripts,
+    ) {
+        actions.onBuildNickActionContext(nick, activeBuffer)
+    }
+
+    NickActionSheet(
+        contextInfo = nickContext,
+        confirmBeforeKickBan = prefs.confirmBeforeKickBan,
+        onAction = { payload ->
+            when (payload.action) {
+                NickAction.MENTION -> onMentionInsert("${nickContext.cleanNick}${prefs.nickCompleteSuffix}")
+                NickAction.DCC_SEND -> actions.onSendPassiveDcc(nickContext.cleanNick)
+                else -> actions.onNickAction(nick, activeBuffer, payload)
+            }
+        },
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun ChannelActionSheetHost(
+    channel: String,
+    stateSources: ShellStateSources,
+    actions: ShellActions,
+    onOpenSearchHistory: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val prefs by stateSources.preferences.collectAsStateWithLifecycle()
+    val runtimeStates by stateSources.runtimeStates.collectAsStateWithLifecycle()
+    val buffers by stateSources.buffers.collectAsStateWithLifecycle()
+    val mslScripts by stateSources.mslScripts.collectAsStateWithLifecycle()
+
+    val channelState = remember(
+        channel,
+        runtimeStates,
+        buffers,
+        prefs.bookmarkedChannels,
+        prefs.favoriteChannels,
+        prefs.channelNotes,
+        prefs.blacklistedChannels,
+        mslScripts,
+    ) {
+        actions.onBuildChannelActionState(channel)
+    }
+
+    ChannelActionSheet(
+        state = channelState,
+        onAction = { action ->
+            when (action) {
+                ChannelAction.SearchHistory -> onOpenSearchHistory()
+                ChannelAction.ExportLog -> actions.onExportChannelLogs(channel)
+                else -> actions.onChannelAction(channel, action)
+            }
+        },
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun LogSearchSheetHost(
+    stateSources: ShellStateSources,
+    actions: ShellActions,
+    initialChannelFilter: String?,
+    onDismiss: () -> Unit,
+) {
+    val searchResults by stateSources.searchResults.collectAsStateWithLifecycle()
+    val exportStatus by stateSources.exportStatus.collectAsStateWithLifecycle()
+
+    LogSearchSheet(
+        results = searchResults,
+        exportStatus = exportStatus,
+        onSearch = actions.onSearchLogs,
+        onExportTodayLogs = actions.onExportTodayLogs,
+        onExportChannelLogs = actions.onExportChannelLogs,
+        onDismiss = onDismiss,
+        initialChannelFilter = initialChannelFilter,
+    )
+}
+
+@Composable
+private fun DccTransfersSheetHost(
+    stateSources: ShellStateSources,
+    actions: ShellActions,
+    onDismiss: () -> Unit,
+) {
+    val dccTransfers by stateSources.dccTransfers.collectAsStateWithLifecycle()
+
+    DccTransfersSheet(
+        transfers = dccTransfers,
+        onAcceptDownload = actions.onAcceptDccDownload,
+        onRejectTransfer = actions.onRejectDccTransfer,
+        onSendPassiveFile = actions.onSendPassiveDcc,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun ScriptManagerSheetHost(
+    stateSources: ShellStateSources,
+    actions: ShellActions,
+    onDismiss: () -> Unit,
+) {
+    val mslScripts by stateSources.mslScripts.collectAsStateWithLifecycle()
+    val mslConsoleLogs by stateSources.mslConsoleLogs.collectAsStateWithLifecycle()
+
+    ScriptManagerSheet(
+        scripts = mslScripts,
+        consoleLogs = mslConsoleLogs,
+        onImportScript = actions.onImportMslScript,
+        onToggleScript = actions.onToggleMslScript,
+        onReloadScript = actions.onReloadMslScript,
+        onSaveScriptSource = actions.onSaveMslScriptSource,
+        onDeleteScript = actions.onDeleteMslScript,
+        onClearConsole = actions.onClearMslConsole,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun StartupUpdateDialogHost(
+    stateSources: ShellStateSources,
+    actions: ShellActions,
+) {
+    val showPopup by stateSources.showStartupUpdatePopup.collectAsStateWithLifecycle()
+    if (!showPopup) return
+    val updateState by stateSources.updateState.collectAsStateWithLifecycle()
+    StartupUpdateAvailableDialog(
+        updateState = updateState,
+        onDownload = actions.onDownloadUpdate,
+        onInstall = actions.onInstallUpdate,
+        onLater = { tag -> actions.onDismissUpdatePopup(tag) },
+    )
+}
+
+@Composable
+private fun DrawerContextSheetHost(
+    target: DrawerContextTarget,
+    stateSources: ShellStateSources,
+    actions: ShellActions,
+    onDismiss: () -> Unit,
+    onOpenNickDefense: (String) -> Unit,
+    onOpenChannelModes: (String) -> Unit,
+    onOpenServerSettings: (Long) -> Unit,
+    onRequestRemoveServer: (ServerEntity) -> Unit,
+) {
+    val runtimeStates by stateSources.runtimeStates.collectAsStateWithLifecycle()
+    val activeBuffer by stateSources.activeBuffer.collectAsStateWithLifecycle()
+
+    DrawerBufferContextSheet(
+        target = target,
+        runtimeStates = runtimeStates,
+        onDismiss = onDismiss,
+        onWhoisNick = { nick ->
+            onDismiss()
+            actions.onNickAction(nick, activeBuffer, NickActionPayload(NickAction.WHOIS))
+        },
+        onOpenNickDefense = onOpenNickDefense,
+        onClosePm = { nick ->
+            onDismiss()
+            actions.onClosePmBuffer(nick)
+        },
+        onOpenChannelModes = onOpenChannelModes,
+        onViewBanList = { channel ->
+            onDismiss()
+            actions.onChannelAction(channel, ChannelAction.ViewBanList)
+        },
+        onPartAndCloseChannel = { channel ->
+            onDismiss()
+            actions.onPartAndCloseChannel(channel)
+        },
+        onClearBufferLogs = { bufferName ->
+            onDismiss()
+            actions.onClearBufferLogs(bufferName)
+        },
+        onConnectServer = { serverId ->
+            onDismiss()
+            actions.onConnectServer(serverId)
+        },
+        onReconnectServer = { serverId ->
+            onDismiss()
+            actions.onReconnectServer(serverId)
+        },
+        onDisconnectServer = { serverId ->
+            onDismiss()
+            actions.onDisconnectServer(serverId)
+        },
+        onOpenServerSettings = onOpenServerSettings,
+        onRequestRemoveServer = onRequestRemoveServer,
+    )
+}
+
+// =========================================================================
+// Pure Helper Functions & UI Components
+// =========================================================================
+
+private fun buildShellUiState(
+    servers: List<ServerEntity>,
+    selectedServerId: Long,
+    runtimeStates: Map<Long, ServerRuntimeState>,
+    activeBuffer: String,
+): ShellUiState {
+    val selectedServer = servers.firstOrNull { it.id == selectedServerId } ?: servers.firstOrNull()
+    val selectedRuntime = runtimeStates[selectedServerId]
+    val selectedStatus = selectedRuntime?.status ?: ConnectionStatus.DISCONNECTED
+    val selectedNetworkName = selectedRuntime?.networkName?.ifBlank { null }
+        ?: selectedServer?.network
+        ?: ""
+    val activePort = selectedRuntime?.activePort ?: selectedServer?.port
+    val endpointLabel = selectedServer?.let { srv ->
+        val portNum = activePort ?: srv.port
+        "${selectedNetworkName.ifBlank { srv.network }} (${srv.host}:$portNum)"
+    } ?: selectedNetworkName.ifBlank { "IRC" }
+
+    return ShellUiState(
+        selectedServerId = selectedServerId,
+        selectedNetworkName = selectedNetworkName,
+        selectedStatus = selectedStatus,
+        activeBuffer = activeBuffer,
+        activePort = activePort,
+        endpointLabel = endpointLabel,
+    )
+}
+
+private fun sortedActiveNicks(
+    runtimeStates: Map<Long, ServerRuntimeState>,
+    selectedServerId: Long,
+    activeBuffer: String,
+): List<String> {
+    if (activeBuffer.isBlank()) return emptyList()
+    return runtimeStates[selectedServerId]
+        ?.channels
+        ?.get(activeBuffer.lowercase())
+        ?.users
+        ?.values
+        ?.asSequence()
+        ?.map { it.displayName }
+        ?.sortedWith(
+            compareBy<String>(
+                { nickPrefixRank(it) },
+                { it.trimStart('~', '&', '@', '%', '+').lowercase() },
+            )
+        )
+        ?.toList()
+        .orEmpty()
+}
+
+private sealed interface DrawerContextTarget {
+    data class PmBuffer(val nick: String) : DrawerContextTarget
+    data class ChannelBuffer(val channel: String) : DrawerContextTarget
+    data class ServerStatus(val server: ServerEntity) : DrawerContextTarget
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DrawerBufferContextSheet(
+    target: DrawerContextTarget,
+    runtimeStates: Map<Long, ServerRuntimeState>,
+    onDismiss: () -> Unit,
+    onWhoisNick: (String) -> Unit,
+    onOpenNickDefense: (String) -> Unit,
+    onClosePm: (String) -> Unit,
+    onOpenChannelModes: (String) -> Unit,
+    onViewBanList: (String) -> Unit,
+    onPartAndCloseChannel: (String) -> Unit,
+    onClearBufferLogs: (String) -> Unit,
+    onConnectServer: (Long) -> Unit,
+    onReconnectServer: (Long) -> Unit,
+    onDisconnectServer: (Long) -> Unit,
+    onOpenServerSettings: (Long) -> Unit,
+    onRequestRemoveServer: (ServerEntity) -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            when (target) {
+                is DrawerContextTarget.PmBuffer -> {
+                    Text(
+                        text = "Private Message • ${target.nick}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    ContextSheetActionRow(
+                        icon = Icons.Default.Info,
+                        label = "Whois ${target.nick}",
+                        onClick = { onWhoisNick(target.nick) },
+                    )
+                    ContextSheetActionRow(
+                        icon = Icons.Default.Shield,
+                        label = "Ignore / Defense",
+                        onClick = { onOpenNickDefense(target.nick) },
+                    )
+                    ContextSheetActionRow(
+                        icon = Icons.Default.DeleteSweep,
+                        label = "Clear Buffer Logs",
+                        onClick = { onClearBufferLogs(target.nick) },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    ContextSheetActionRow(
+                        icon = Icons.Default.Close,
+                        label = "Close PM",
+                        isDestructive = true,
+                        onClick = { onClosePm(target.nick) },
+                    )
+                }
+
+                is DrawerContextTarget.ChannelBuffer -> {
+                    Text(
+                        text = "Channel • ${target.channel}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    ContextSheetActionRow(
+                        icon = Icons.Default.Tune,
+                        label = "Channel Modes & Info",
+                        onClick = { onOpenChannelModes(target.channel) },
+                    )
+                    ContextSheetActionRow(
+                        icon = Icons.Default.Gavel,
+                        label = "Ban List (+b)",
+                        onClick = { onViewBanList(target.channel) },
+                    )
+                    ContextSheetActionRow(
+                        icon = Icons.Default.DeleteSweep,
+                        label = "Clear Buffer Logs",
+                        onClick = { onClearBufferLogs(target.channel) },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    ContextSheetActionRow(
+                        icon = Icons.AutoMirrored.Filled.ExitToApp,
+                        label = "Part & Close Channel",
+                        isDestructive = true,
+                        onClick = { onPartAndCloseChannel(target.channel) },
+                    )
+                }
+
+                is DrawerContextTarget.ServerStatus -> {
+                    val status = runtimeStates[target.server.id]?.status ?: ConnectionStatus.DISCONNECTED
+                    val isConnected = status != ConnectionStatus.DISCONNECTED
+                    Text(
+                        text = "${target.server.network} (${target.server.host}:${target.server.port})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    if (isConnected) {
+                        ContextSheetActionRow(
+                            icon = Icons.Default.Refresh,
+                            label = "Reconnect",
+                            onClick = { onReconnectServer(target.server.id) },
+                        )
+                        ContextSheetActionRow(
+                            icon = Icons.Default.PowerSettingsNew,
+                            label = "Disconnect",
+                            onClick = { onDisconnectServer(target.server.id) },
+                        )
+                    } else {
+                        ContextSheetActionRow(
+                            icon = Icons.Default.Refresh,
+                            label = "Reconnect",
+                            onClick = { onConnectServer(target.server.id) },
+                        )
+                    }
+                    ContextSheetActionRow(
+                        icon = Icons.Default.Settings,
+                        label = "Server Settings",
+                        onClick = { onOpenServerSettings(target.server.id) },
+                    )
+                    ContextSheetActionRow(
+                        icon = Icons.Default.DeleteSweep,
+                        label = "Clear Status Logs",
+                        onClick = { onClearBufferLogs(BufferKey.STATUS_BUFFER) },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    ContextSheetActionRow(
+                        icon = Icons.Default.Delete,
+                        label = "Close / Remove Server",
+                        isDestructive = true,
+                        onClick = { onRequestRemoveServer(target.server) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextSheetActionRow(
+    icon: ImageVector,
+    label: String,
+    isDestructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val contentColor = if (isDestructive) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        onClick = onClick,
+        color = Color.Transparent,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (isDestructive) FontWeight.SemiBold else FontWeight.Medium,
+                color = contentColor,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RemoveServerConfirmationDialog(
+    server: ServerEntity,
+    onDismiss: () -> Unit,
+    onConfirmRemove: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.Block,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+            )
+        },
+        title = { Text(text = "Remove Server?", fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                text = "Disconnect and remove \"${server.name}\" (${server.host}:${server.port}) from saved servers? All open buffers for this server will be closed.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmRemove,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) { Text("Remove") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable
@@ -710,12 +1338,7 @@ private fun ExitConfirmationDialog(
                 tint = MaterialTheme.colorScheme.error,
             )
         },
-        title = {
-            Text(
-                text = "Exit ViLLaiN Irc?",
-                fontWeight = FontWeight.Bold,
-            )
-        },
+        title = { Text(text = "Exit ViLLaiN Irc?", fontWeight = FontWeight.Bold) },
         text = {
             Text(
                 text = "Are you sure you want to close the app? All active IRC connections and background sessions will be disconnected.",
@@ -730,14 +1353,10 @@ private fun ExitConfirmationDialog(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError,
                 ),
-            ) {
-                Text("Exit")
-            }
+            ) { Text("Exit") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
+            TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
 }
@@ -753,9 +1372,7 @@ private fun StartupUpdateAvailableDialog(
     val isDownloading = updateState is UpdateState.Downloading
 
     AlertDialog(
-        onDismissRequest = {
-            if (!isDownloading) onLater(null)
-        },
+        onDismissRequest = { if (!isDownloading) onLater(null) },
         icon = {
             Icon(
                 imageVector = Icons.Default.SystemUpdate,
@@ -872,24 +1489,16 @@ private fun StartupUpdateAvailableDialog(
         confirmButton = {
             when (updateState) {
                 is UpdateState.UpdateAvailable -> {
-                    Button(onClick = { onDownload(updateState) }) {
-                        Text("Update Now")
-                    }
+                    Button(onClick = { onDownload(updateState) }) { Text("Update Now") }
                 }
                 is UpdateState.Downloading -> {
-                    Button(onClick = {}, enabled = false) {
-                        Text("${updateState.progressPercent}%")
-                    }
+                    Button(onClick = {}, enabled = false) { Text("${updateState.progressPercent}%") }
                 }
                 is UpdateState.ReadyToInstall -> {
-                    Button(onClick = { onInstall(updateState.apkUri) }) {
-                        Text("Install Now")
-                    }
+                    Button(onClick = { onInstall(updateState.apkUri) }) { Text("Install Now") }
                 }
                 else -> {
-                    Button(onClick = { onLater(null) }) {
-                        Text("Close")
-                    }
+                    Button(onClick = { onLater(null) }) { Text("Close") }
                 }
             }
         },
@@ -950,7 +1559,15 @@ private fun ServerChannelSidebar(
     onExitApp: () -> Unit,
     onSelectBuffer: (String) -> Unit,
     onLongPressChannel: (String) -> Unit,
+    onLongPressPm: (String) -> Unit,
+    onLongPressServerStatus: (ServerEntity) -> Unit,
 ) {
+    val selectedServer = remember(servers, selectedServerId) {
+        servers.firstOrNull { it.id == selectedServerId } ?: servers.firstOrNull()
+    }
+    val channelBuffers = remember(buffers) { buffers.filter { BufferKey.isChannel(it.name) } }
+    val pmBuffers = remember(buffers) { buffers.filter { BufferKey.isPm(it.name) } }
+
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
         Text("NETWORKS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(6.dp))
@@ -962,14 +1579,20 @@ private fun ServerChannelSidebar(
                 val isSelected = srv.id == selectedServerId
                 val displayedPort = runtime?.activePort ?: srv.port
                 Surface(
-                    onClick = { onSelectServer(srv.id) },
                     color = if (isSelected) {
                         MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
                     } else {
                         Color.Transparent
                     },
                     shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(MaterialTheme.shapes.small)
+                        .combinedClickable(
+                            onClick = { onSelectServer(srv.id) },
+                            onLongClick = { onLongPressServerStatus(srv) },
+                        ),
                 ) {
                     Row(
                         modifier = Modifier
@@ -999,6 +1622,7 @@ private fun ServerChannelSidebar(
                         }
                         OutlinedButton(
                             onClick = { if (isConnected) onDisconnectServer(srv.id) else onConnectServer(srv.id) },
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                         ) {
                             Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
@@ -1010,16 +1634,69 @@ private fun ServerChannelSidebar(
 
             item { HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp)) }
 
+            item(key = "status_tab") {
+                val statusActive = activeBuffer.isBlank()
+                Surface(
+                    color = if (statusActive) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(MaterialTheme.shapes.small)
+                        .combinedClickable(
+                            onClick = { onSelectBuffer(BufferKey.STATUS_BUFFER) },
+                            onLongClick = { selectedServer?.let(onLongPressServerStatus) },
+                        ),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Terminal,
+                            contentDescription = null,
+                            tint = if (statusActive) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = if (selectedNetworkName.isNotBlank()) {
+                                "Status • $selectedNetworkName"
+                            } else {
+                                "Server Status"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (statusActive) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
             item {
                 val sectionTitle = if (selectedNetworkName.isNotBlank()) {
                     "CHANNELS • $selectedNetworkName"
                 } else {
                     "CHANNELS"
                 }
-                Text(sectionTitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = sectionTitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
             }
 
-            if (buffers.isEmpty()) {
+            if (channelBuffers.isEmpty()) {
                 item(key = "channels_empty") {
                     Text(
                         text = if (isSelectedConnected) {
@@ -1033,64 +1710,37 @@ private fun ServerChannelSidebar(
                     )
                 }
             } else {
-                items(buffers, key = { it.name }) { tab ->
-                    val isChannel = tab.name.startsWith("#") || tab.name.startsWith("&")
-                    val isFav = isChannel &&
-                        UserPreferencesSnapshot.channelKey(selectedNetworkName, tab.name) in favoriteChannels
-                    Surface(
-                        color = if (tab.name.equals(activeBuffer, ignoreCase = true)) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.small)
-                            .combinedClickable(
-                                onClick = { onSelectBuffer(tab.name) },
-                                onLongClick = if (isChannel) {
-                                    { onLongPressChannel(tab.name) }
-                                } else {
-                                    null
-                                },
-                            ),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                if (isFav) {
-                                    Icon(
-                                        imageVector = Icons.Default.Star,
-                                        contentDescription = "Favorite",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                }
-                                Text(
-                                    text = tab.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (tab.unreadCount > 0) {
-                                Text(
-                                    text = tab.unreadCount.toString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-                    }
+                items(channelBuffers, key = { "chan_${it.name.lowercase()}" }) { tab ->
+                    val isFav = UserPreferencesSnapshot.channelKey(selectedNetworkName, tab.name) in favoriteChannels
+                    DrawerBufferTabRow(
+                        tab = tab,
+                        isActive = tab.name.equals(activeBuffer, ignoreCase = true),
+                        isFavorite = isFav,
+                        isPm = false,
+                        onClick = { onSelectBuffer(tab.name) },
+                        onLongClick = { onLongPressChannel(tab.name) },
+                    )
+                }
+            }
+
+            if (pmBuffers.isNotEmpty()) {
+                item(key = "pm_header") {
+                    Text(
+                        text = "PRIVATE MESSAGES",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+                items(pmBuffers, key = { "pm_${it.name.lowercase()}" }) { tab ->
+                    DrawerBufferTabRow(
+                        tab = tab,
+                        isActive = tab.name.equals(activeBuffer, ignoreCase = true),
+                        isFavorite = false,
+                        isPm = true,
+                        onClick = { onSelectBuffer(tab.name) },
+                        onLongClick = { onLongPressPm(tab.name) },
+                    )
                 }
             }
         }
@@ -1104,7 +1754,7 @@ private fun ServerChannelSidebar(
         Spacer(Modifier.height(6.dp))
         Button(
             onClick = onOpenSettings,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
         ) {
             Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
@@ -1118,11 +1768,103 @@ private fun ServerChannelSidebar(
                 contentColor = MaterialTheme.colorScheme.error,
             ),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
         ) {
             Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text("Exit")
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DrawerBufferTabRow(
+    tab: BufferTabItem,
+    isActive: Boolean,
+    isFavorite: Boolean,
+    isPm: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val badgeText = BufferKey.formatUnreadBadge(tab.unreadCount)
+    Surface(
+        color = if (isActive) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(MaterialTheme.shapes.small)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                if (isPm) {
+                    Icon(
+                        imageVector = Icons.Default.Person,
+                        contentDescription = "Private message",
+                        tint = if (badgeText != null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                } else if (isFavorite) {
+                    Icon(
+                        imageVector = Icons.Default.Star,
+                        contentDescription = "Favorite",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    text = tab.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (isActive || badgeText != null) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (badgeText != null) {
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    color = if (isPm) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isPm) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -1146,14 +1888,22 @@ private fun NicklistPanel(
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(nicks, key = { it }) { nick ->
-                    Text(
-                        text = nick,
-                        style = MaterialTheme.typography.bodyMedium,
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(MaterialTheme.shapes.small)
                             .clickable { onNickClick(nick) }
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                    )
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = nick,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }

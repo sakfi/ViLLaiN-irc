@@ -6,24 +6,32 @@
 
   const FALLBACK_RELEASES = [
     {
-      tag_name: "v1.0.5",
-      name: "ViLLaiN Irc v1.0.5",
-      published_at: "2026-12-02T05:47:00Z",
-      html_url: `${RELEASES_PAGE}/tag/v1.0.5`,
+      tag_name: "v1.2.0",
+      name: "ViLLaiN Irc v1.2.0",
+      published_at: "2026-12-08T06:55:00Z",
+      html_url: `${RELEASES_PAGE}/tag/v1.2.0`,
       assets: [
         {
-          name: "ViLLaiN-Irc-v1.0.5-release.apk",
-          size: 2527068,
+          name: "ViLLaiN-Irc-v1.2.0-release.apk",
+          size: 2560000,
           download_count: 0,
-          browser_download_url: `${RELEASES_PAGE}/download/v1.0.5/ViLLaiN-Irc-v1.0.5-release.apk`,
+          browser_download_url: `${RELEASES_PAGE}/download/v1.2.0/ViLLaiN-Irc-v1.2.0-release.apk`,
         },
       ],
       body: `### Added
-- **Exit Confirmation Dialog:** Added a confirmation dialog (\`Exit ViLLaiN Irc?\`) when tapping **Exit** in the navigation drawer.
-
-### Changed
-- **Default Identity (\`Vill_User\` / \`Vill_user2\`):** Clean default identity with automatic v3 migration preserving custom nicks.
-- **Randomized \`433\` Nick Collision Fallback:** Appends random two-digit suffixes (\`10–99\`) when primary and alternate nicks are in use.`,
+- **Drawer Context Menus & PM Unread Badges:** Long-press actions for servers, channels, and PMs, plus unread PM badges (\`1\`, \`3\`, \`9+\`) and tappable in-channel PM alerts.
+- **IME Auto-Scroll & Nick Mention Highlighting:** Soft-keyboard viewport-shrink auto-scroll and bold crimson highlighting when your active nick is mentioned.
+- **Modular UI State Holders & Accessibility:** Decomposed \`MainViewModel\` into focused state holders with leaf \`collectAsStateWithLifecycle()\`, \`48dp\` touch targets, and TalkBack semantics.`,
+    },
+    {
+      tag_name: "v1.1.0",
+      name: "ViLLaiN Irc v1.1.0",
+      published_at: "2026-12-03T02:05:00Z",
+      html_url: `${RELEASES_PAGE}/tag/v1.1.0`,
+      assets: [],
+      body: `### Added
+- **IRCv3 & Networking Reliability:** Decoupled read-loop queries, multi-line \`CAP LS 302\`, 512-byte line splitting, 400-byte SASL chunking, and atomic \`IrcConnectionManager\`.
+- **Room v4 Database & Defense Scalability:** \`MIGRATION_3_4\` with \`@Upsert\`, FTS4 stripped search, log retention pruning, and TTL/capacity bounds.`,
     },
     {
       tag_name: "v1.0.4",
@@ -51,7 +59,7 @@
   ];
 
   let latestApkUrl = RELEASES_PAGE;
-  let latestTag = "v1.0.5";
+  let latestTag = "v1.2.0";
   let latestSizeMb = "2.41 MB";
   let latestTotalDownloads = 0;
   let statsRevealed = false;
@@ -1453,7 +1461,7 @@
 
     const latest = releases[0];
     const latestApk = findApkAsset(latest);
-    latestTag = latest.tag_name || "v1.0.5";
+    latestTag = latest.tag_name || "v1.2.0";
     const safeLatestAssetUrl = safeHttpsUrl(latestApk?.browser_download_url, "");
     const safeLatestPageUrl = safeHttpsUrl(latest.html_url, RELEASES_PAGE);
     latestApkUrl = safeLatestAssetUrl || safeLatestPageUrl;

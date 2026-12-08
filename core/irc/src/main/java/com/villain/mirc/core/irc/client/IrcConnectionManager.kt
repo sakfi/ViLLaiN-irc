@@ -43,6 +43,33 @@ class IrcConnectionManager @Inject constructor(
             )
         }
 
+    fun setSessionRunnerForTesting(
+        runner: (suspend (config: IrcServerConfig, port: Int, sessionScope: CoroutineScope) -> IrcConnectionClient.SessionAttemptOutcome)?,
+    ) {
+        clientFactory = if (runner == null) {
+            { config, credentialsProvider ->
+                IrcConnectionClient(
+                    config = config,
+                    eventBus = eventBus,
+                    stateTracker = stateTracker,
+                    credentialsProvider = credentialsProvider,
+                    sharedSelectorManager = selectorManager,
+                )
+            }
+        } else {
+            { config, credentialsProvider ->
+                IrcConnectionClient(
+                    config = config,
+                    eventBus = eventBus,
+                    stateTracker = stateTracker,
+                    credentialsProvider = credentialsProvider,
+                    customSessionRunner = { port, sessionScope -> runner(config, port, sessionScope) },
+                    sharedSelectorManager = selectorManager,
+                )
+            }
+        }
+    }
+
     suspend fun connect(
         scope: CoroutineScope,
         config: IrcServerConfig,

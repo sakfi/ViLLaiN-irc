@@ -12,6 +12,7 @@ data class ChatLineItem(
     val content: String,
     val messageType: String,
     val timestampMillis: Long,
+    val actionBufferTarget: String? = null,
 )
 
 data class BufferTabItem(
@@ -217,6 +218,17 @@ object ChatTextHelpers {
         return if (hasBrackets) "[$formatted]" else formatted
     }
 
+    fun isNickMentioned(
+        content: String,
+        senderNick: String,
+        currentNick: String,
+    ): Boolean {
+        val nick = currentNick.trim()
+        if (content.isBlank() || nick.isEmpty()) return false
+        if (senderNick.equals(nick, ignoreCase = true)) return false
+        return matchesWholeWord(content, nick)
+    }
+
     fun isHighlighted(
         content: String,
         senderNick: String,
@@ -227,15 +239,17 @@ object ChatTextHelpers {
         if (currentNick.isNotBlank() && senderNick.equals(currentNick, ignoreCase = true)) {
             return false
         }
-        val candidates = buildList {
-            if (currentNick.isNotBlank()) add(currentNick)
-            highlightWords.forEach { w -> if (w.isNotBlank()) add(w.trim()) }
+        if (isNickMentioned(content, senderNick, currentNick)) {
+            return true
         }
-        if (candidates.isEmpty()) return false
-        return candidates.any { keyword ->
-            val escaped = Regex.escape(keyword)
-            Regex("(?i)(?:^|[^\\p{L}\\p{N}_])$escaped(?:$|[^\\p{L}\\p{N}_])").containsMatchIn(content)
-        }
+        val keywords = highlightWords.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+        if (keywords.isEmpty()) return false
+        return keywords.any { keyword -> matchesWholeWord(content, keyword) }
+    }
+
+    private fun matchesWholeWord(content: String, word: String): Boolean {
+        val escaped = Regex.escape(word)
+        return Regex("(?i)(?:^|[^\\p{L}\\p{N}_])$escaped(?:$|[^\\p{L}\\p{N}_])").containsMatchIn(content)
     }
 
     fun matchNickCompletions(draft: String, activeNicks: List<String>, limit: Int = 4): List<String> {

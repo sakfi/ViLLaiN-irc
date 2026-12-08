@@ -63,6 +63,7 @@ sealed interface IrcEvent {
         override val serverId: Long,
         val reason: String,
         val willReconnect: Boolean = false,
+        val userInitiated: Boolean = false,
         override val timestampMillis: Long = System.currentTimeMillis(),
     ) : IrcEvent
 

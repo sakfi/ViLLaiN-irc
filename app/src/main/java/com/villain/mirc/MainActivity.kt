@@ -28,10 +28,14 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.villain.mirc.core.storage.prefs.AppThemeMode
 import com.villain.mirc.ui.SettingsCallbacks
+import com.villain.mirc.ui.ShellActions
+import com.villain.mirc.ui.ShellStateSources
 import com.villain.mirc.ui.VillainShellScreen
 import com.villain.mirc.ui.theme.VillainMircTheme
 import com.villain.mirc.update.UpdateState
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -41,35 +45,31 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val viewModel: MainViewModel = hiltViewModel()
-            val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-            val servers by viewModel.servers.collectAsStateWithLifecycle()
-            val selectedServerId by viewModel.selectedServerId.collectAsStateWithLifecycle()
-            val ignores by viewModel.ignores.collectAsStateWithLifecycle()
-            val whitelist by viewModel.whitelist.collectAsStateWithLifecycle()
-            val autoOpNicks by viewModel.autoOpNicks.collectAsStateWithLifecycle()
-            val mimicTarget by viewModel.mimicTarget.collectAsStateWithLifecycle()
-            val vaultEntries by viewModel.vaultEntries.collectAsStateWithLifecycle()
-            val serverIdsWithPassword by viewModel.serverIdsWithPassword.collectAsStateWithLifecycle()
-            val isAway by viewModel.isAway.collectAsStateWithLifecycle()
-            val runtimeStates by viewModel.runtimeStates.collectAsStateWithLifecycle()
-            val udsConfig by viewModel.udsConfig.collectAsStateWithLifecycle()
-            val radarEntries by viewModel.radarEntries.collectAsStateWithLifecycle()
-            val activeBans by viewModel.activeBans.collectAsStateWithLifecycle()
-            val dccTransfers by viewModel.dccTransfers.collectAsStateWithLifecycle()
-            val buffers by viewModel.buffers.collectAsStateWithLifecycle()
-            val activeBuffer by viewModel.activeBuffer.collectAsStateWithLifecycle()
-            val messagesByBuffer by viewModel.messagesByBuffer.collectAsStateWithLifecycle()
-            val ignoreCount by viewModel.ignoreCount.collectAsStateWithLifecycle()
-            val importState by viewModel.importState.collectAsStateWithLifecycle()
-            val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
-            val exportStatus by viewModel.exportStatus.collectAsStateWithLifecycle()
-            val mslScripts by viewModel.mslScripts.collectAsStateWithLifecycle()
-            val mslConsoleLogs by viewModel.mslConsoleLogs.collectAsStateWithLifecycle()
-            val updateState by viewModel.updateState.collectAsStateWithLifecycle()
-            val showStartupUpdatePopup by viewModel.showStartupUpdatePopup.collectAsStateWithLifecycle()
 
-            LaunchedEffect(prefs.themeMode) {
-                val isLight = prefs.themeMode == AppThemeMode.MIRC_CLASSIC
+            // Collect ONLY window-level preferences at the Activity root so routine IRC events,
+            // lag pings, IAL updates, radar ticks, and DCC progress never recompose the root tree.
+            val themeModeFlow = remember(viewModel) {
+                viewModel.serverSettings.preferences.map { it.themeMode }.distinctUntilChanged()
+            }
+            val allowScreenshotsFlow = remember(viewModel) {
+                viewModel.serverSettings.preferences.map { it.allowScreenshots }.distinctUntilChanged()
+            }
+            val keepScreenAwakeFlow = remember(viewModel) {
+                viewModel.serverSettings.preferences.map { it.keepScreenAwake }.distinctUntilChanged()
+            }
+            val readyApkUriFlow = remember(viewModel) {
+                viewModel.dccAndUpdates.updateState
+                    .map { (it as? UpdateState.ReadyToInstall)?.apkUri }
+                    .distinctUntilChanged()
+            }
+
+            val themeMode by themeModeFlow.collectAsStateWithLifecycle(initialValue = AppThemeMode.MONOCHROME_STATE)
+            val allowScreenshots by allowScreenshotsFlow.collectAsStateWithLifecycle(initialValue = true)
+            val keepScreenAwake by keepScreenAwakeFlow.collectAsStateWithLifecycle(initialValue = false)
+            val readyApkUri by readyApkUriFlow.collectAsStateWithLifecycle(initialValue = null)
+
+            LaunchedEffect(themeMode) {
+                val isLight = themeMode == AppThemeMode.MIRC_CLASSIC
                 val barStyle = if (isLight) {
                     SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                 } else {
@@ -78,16 +78,16 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
 
-            LaunchedEffect(prefs.allowScreenshots) {
-                if (prefs.allowScreenshots) {
+            LaunchedEffect(allowScreenshots) {
+                if (allowScreenshots) {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 } else {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             }
 
-            LaunchedEffect(prefs.keepScreenAwake) {
-                if (prefs.keepScreenAwake) {
+            LaunchedEffect(keepScreenAwake) {
+                if (keepScreenAwake) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -128,11 +128,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(updateState) {
-                val ready = updateState as? UpdateState.ReadyToInstall
-                if (ready != null && ready.apkUri != lastAutoInstalledApkUri) {
-                    lastAutoInstalledApkUri = ready.apkUri
-                    launchApkInstaller(ready.apkUri)
+            LaunchedEffect(readyApkUri) {
+                val uri = readyApkUri
+                if (uri != null && uri != lastAutoInstalledApkUri) {
+                    lastAutoInstalledApkUri = uri
+                    launchApkInstaller(uri)
                 }
             }
 
@@ -184,14 +184,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val requestBatteryExemption: () -> Unit = {
-                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                    data = "package:$packageName".toUri()
+            val requestBatteryExemption: () -> Unit = remember {
+                {
+                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = "package:$packageName".toUri()
+                    }
+                    runCatching { startActivity(intent) }
                 }
-                runCatching { startActivity(intent) }
             }
 
-            val settingsCallbacks = remember(viewModel) {
+            val settingsCallbacks = remember(viewModel, launchApkInstaller) {
                 SettingsCallbacks(
                     onSetThemeMode = viewModel::setThemeMode,
                     onSetWallpaperOverlay = viewModel::setWallpaperOverlay,
@@ -286,39 +288,28 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            VillainMircTheme(themeMode = prefs.themeMode) {
-                VillainShellScreen(
-                    prefs = prefs,
-                    servers = servers,
-                    selectedServerId = selectedServerId,
-                    ignores = ignores,
-                    whitelist = whitelist,
-                    autoOpNicks = autoOpNicks,
-                    mimicTarget = mimicTarget,
-                    vaultEntries = vaultEntries,
-                    serverIdsWithPassword = serverIdsWithPassword,
-                    isAway = isAway,
-                    batteryOptimizationIgnored = batteryOptimizationIgnored,
-                    runtimeStates = runtimeStates,
-                    udsConfig = udsConfig,
-                    radarEntries = radarEntries,
-                    activeBans = activeBans,
-                    dccTransfers = dccTransfers,
-                    buffers = buffers,
-                    activeBuffer = activeBuffer,
-                    messagesByBuffer = messagesByBuffer,
-                    ignoreCount = ignoreCount,
-                    importState = importState,
-                    searchResults = searchResults,
-                    exportStatus = exportStatus,
-                    showBatteryPrompt = !prefs.batteryPromptDismissed && !batteryOptimizationIgnored,
+            val stateSources = remember(viewModel) {
+                ShellStateSources(
+                    serverSettings = viewModel.serverSettings,
+                    chatBuffers = viewModel.chatBuffers,
+                    scriptingAndDefense = viewModel.scriptingAndDefense,
+                    dccAndUpdates = viewModel.dccAndUpdates,
+                )
+            }
+
+            val shellActions = remember(viewModel, settingsCallbacks, launchApkInstaller) {
+                ShellActions(
                     settingsCallbacks = settingsCallbacks,
                     onRequestBatteryExemption = requestBatteryExemption,
                     onDismissBatteryPrompt = viewModel::dismissBatteryPrompt,
                     onSelectServer = viewModel::selectServer,
                     onConnectServer = viewModel::connectServer,
                     onDisconnectServer = viewModel::disconnectServer,
+                    onReconnectServer = viewModel::reconnectServer,
                     onSelectBuffer = { buf -> viewModel.selectBuffer(buf) },
+                    onClosePmBuffer = { nick -> viewModel.closePmBuffer(nick) },
+                    onPartAndCloseChannel = { chan -> viewModel.partAndCloseChannel(chan) },
+                    onClearBufferLogs = { buf -> viewModel.clearBufferLogs(buf) },
                     onSendInput = viewModel::sendUserInput,
                     onBuildNickActionContext = viewModel::buildNickActionContext,
                     onNickAction = viewModel::handleNickAction,
@@ -343,16 +334,12 @@ class MainActivity : ComponentActivity() {
                         viewModel.pendingDccTargetNick = nick
                         dccFilePicker.launch(arrayOf("*/*"))
                     },
-                    mslScripts = mslScripts,
-                    mslConsoleLogs = mslConsoleLogs,
                     onImportMslScript = { mslScriptPicker.launch(arrayOf("*/*")) },
                     onToggleMslScript = viewModel::toggleMslScript,
                     onReloadMslScript = viewModel::reloadMslScript,
                     onSaveMslScriptSource = viewModel::saveMslScriptSource,
                     onDeleteMslScript = viewModel::deleteMslScript,
                     onClearMslConsole = viewModel::clearMslConsole,
-                    updateState = updateState,
-                    showStartupUpdatePopup = showStartupUpdatePopup,
                     onDownloadUpdate = viewModel::downloadUpdate,
                     onInstallUpdate = launchApkInstaller,
                     onDismissUpdatePopup = viewModel::dismissStartupUpdatePopup,
@@ -361,6 +348,14 @@ class MainActivity : ComponentActivity() {
                             finishAffinity()
                         }
                     },
+                )
+            }
+
+            VillainMircTheme(themeMode = themeMode) {
+                VillainShellScreen(
+                    stateSources = stateSources,
+                    batteryOptimizationIgnored = batteryOptimizationIgnored,
+                    actions = shellActions,
                 )
             }
         }

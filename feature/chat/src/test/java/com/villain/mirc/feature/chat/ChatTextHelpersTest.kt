@@ -62,6 +62,17 @@ class ChatTextHelpersTest {
     }
 
     @Test
+    fun isNickMentioned_matchesCaseInsensitiveWholeWordAndExcludesSelf() {
+        assertTrue(ChatTextHelpers.isNickMentioned("hey vill_user, welcome!", "DhakaBoy", "Vill_User"))
+        assertTrue(ChatTextHelpers.isNickMentioned("VILL_USER: check this out", "Alice", "Vill_User"))
+        assertTrue(ChatTextHelpers.isNickMentioned("ping [Vill_User] please", "Alice", "[Vill_User]"))
+        assertFalse(ChatTextHelpers.isNickMentioned("Vill_User2 is someone else", "Alice", "Vill_User"))
+        assertFalse(ChatTextHelpers.isNickMentioned("Vill_User talking about myself", "Vill_User", "Vill_User"))
+        assertFalse(ChatTextHelpers.isNickMentioned("Vill_User talking about myself", "vill_user", "Vill_User"))
+        assertFalse(ChatTextHelpers.isNickMentioned("nothing here", "Alice", ""))
+    }
+
+    @Test
     fun nickCompletion_matchesPrefixAndAppliesSuffix() {
         val nicks = listOf("@ViLLaiN", "+Victor", "Alice", "%ChanServ")
         val matches = ChatTextHelpers.matchNickCompletions("vi", nicks)
