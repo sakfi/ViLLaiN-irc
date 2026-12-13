@@ -465,6 +465,9 @@
     if (tabName === activeTab) {
       appendDomLine(entry);
     }
+    if (tabName === "channel") {
+      window.dispatchEvent(new CustomEvent("irc-ambient-hop", { detail: { isOp: html.includes("log-op") } }));
+    }
   }
 
   function appendDomLine(entryHtml) {
@@ -922,21 +925,44 @@
     }
   }
 
+  function emitIrcPacketPulse(kind, commandText = "") {
+    const demoEl = document.getElementById("demo");
+    const rect = demoEl ? demoEl.getBoundingClientRect() : null;
+    const originX = rect ? rect.left + rect.width * 0.5 : window.innerWidth * 0.72;
+    const originY = rect ? rect.top + rect.height * 0.45 : window.innerHeight * 0.38;
+    const tone = kind === "replay" || /^\/(port|clonescan)/i.test(commandText) ? "emerald" : "crimson";
+    window.dispatchEvent(
+      new CustomEvent("irc-packet", {
+        detail: { kind, command: commandText, originX, originY, tone },
+      })
+    );
+  }
+
   simForm?.addEventListener("submit", (e) => {
     e.preventDefault();
     if (!simInput) return;
-    handleSimCommand(simInput.value);
+    const val = simInput.value.trim();
+    if (val) {
+      handleSimCommand(val);
+      emitIrcPacketPulse("command", val);
+    }
     simInput.value = "";
   });
 
   document.querySelectorAll(".quick-cmds .cmd-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       const cmd = chip.getAttribute("data-cmd");
-      if (cmd) handleSimCommand(cmd);
+      if (cmd) {
+        handleSimCommand(cmd);
+        emitIrcPacketPulse("quick-cmd", cmd);
+      }
     });
   });
 
-  replaySimBtn?.addEventListener("click", playBootSequence);
+  replaySimBtn?.addEventListener("click", () => {
+    playBootSequence();
+    emitIrcPacketPulse("replay", "/replay");
+  });
   playBootSequence();
 
   // ---------------------------------------------------------------------------
@@ -1008,6 +1034,11 @@
     if (udsRunning || !udsDemoBox) return;
     udsRunning = true;
     triggerUdsBtn.disabled = true;
+    window.dispatchEvent(
+      new CustomEvent("irc-packet", {
+        detail: { kind: "uds-trigger", command: "/uds", originX: window.innerWidth * 0.78, originY: window.innerHeight * 0.55, tone: "crimson" },
+      })
+    );
     const attackerHex = randomHex8();
     const attackerNick = pickRandom(VISITOR_CLONES);
 
@@ -1603,7 +1634,577 @@
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // 10. Advanced Interactive IRC Relay Constellation & Packet Mesh (<canvas>)
+  // ---------------------------------------------------------------------------
+  const meshCleanup = (() => {
+    const canvas = document.getElementById("ircMeshCanvas");
+    if (!canvas) return () => {};
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return () => {};
+
+    const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let reducedMotion = motionQuery.matches;
+
+    const HUB_LABELS = [":6667", ":7000", ":9000", "@UDS", "#BD", "SASL", "DCC", "PING"];
+    const CONNECT_DIST = 165;
+    const CURSOR_RADIUS = 195;
+    const ATTRACT_STRENGTH = 0.018;
+
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let nodes = [];
+    let pulses = [];
+    let packets = [];
+    let floatTags = [];
+    let rafId = null;
+    let resizeTimer = null;
+    let frameTick = 0;
+    let smoothScrollY = window.scrollY || 0;
+    let lastAmbientHopAt = 0;
+
+    const pointer = { x: -9999, y: -9999, active: false };
+
+    function desiredNodeCount() {
+      return width < 768 ? 36 : 58;
+    }
+
+    function createNodes() {
+      const count = desiredNodeCount();
+      nodes = Array.from({ length: count }, (_, idx) => {
+        const isHub = idx < 8;
+        const isCrimson = isHub || idx % 5 === 0;
+        const depth = isHub ? 0.95 + Math.random() * 0.2 : 0.55 + Math.random() * 0.6;
+        const speed = (0.14 + Math.random() * 0.22) * depth;
+        const angle = Math.random() * Math.PI * 2;
+        return {
+          x: Math.random() * width,
+          y: Math.random() * height,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          baseVx: Math.cos(angle) * speed,
+          baseVy: Math.sin(angle) * speed,
+          depth,
+          r: isHub ? 2.8 : isCrimson ? 2.0 : 1.45 * depth,
+          isHub,
+          isCrimson,
+          phase: Math.random() * Math.PI * 2,
+          hubLabel: isHub ? HUB_LABELS[idx % HUB_LABELS.length] : null,
+          energy: 0,
+          energyTone: "crimson",
+        };
+      });
+    }
+
+    function nodeScreenY(n) {
+      const parallax = (smoothScrollY * 0.09 * n.depth) % (height + 40);
+      let sy = n.y - parallax;
+      while (sy < -20) sy += height + 40;
+      while (sy > height + 20) sy -= height + 40;
+      return sy;
+    }
+
+    function spawnPacketBetween(a, b, tone = "crimson", speed = 0.032) {
+      if (reducedMotion || packets.length >= 28) return;
+      packets.push({
+        from: a,
+        to: b,
+        t: 0,
+        speed: speed + Math.random() * 0.018,
+        tone,
+      });
+    }
+
+    function spawnAmbientPacket(tone = "crimson") {
+      if (reducedMotion || nodes.length < 2 || packets.length >= 26) return;
+      const start = nodes[Math.floor(Math.random() * nodes.length)];
+      const syA = nodeScreenY(start);
+      let best = null;
+      let bestDist = CONNECT_DIST * CONNECT_DIST;
+      for (const cand of nodes) {
+        if (cand === start) continue;
+        const dx = cand.x - start.x;
+        const dy = nodeScreenY(cand) - syA;
+        const dSq = dx * dx + dy * dy;
+        if (dSq < bestDist && dSq > 900) {
+          bestDist = dSq;
+          best = cand;
+        }
+      }
+      if (best) {
+        start.energy = Math.max(start.energy, 0.55);
+        start.energyTone = tone;
+        spawnPacketBetween(start, best, tone, 0.028);
+      }
+    }
+
+    function spawnPacketBurstNear(x, y, tone = "crimson", count = 8) {
+      if (reducedMotion || nodes.length < 2) return;
+      const ranked = nodes
+        .map((n) => {
+          const dx = n.x - x;
+          const dy = nodeScreenY(n) - y;
+          return { n, dSq: dx * dx + dy * dy };
+        })
+        .sort((a, b) => a.dSq - b.dSq)
+        .slice(0, Math.min(count, nodes.length));
+
+      for (let i = 0; i < ranked.length; i++) {
+        const src = ranked[i].n;
+        src.energy = 1.0;
+        src.energyTone = tone;
+        const syA = nodeScreenY(src);
+        for (const cand of nodes) {
+          if (cand === src) continue;
+          const dx = cand.x - src.x;
+          const dy = nodeScreenY(cand) - syA;
+          if (dx * dx + dy * dy < CONNECT_DIST * CONNECT_DIST) {
+            spawnPacketBetween(src, cand, tone, 0.042);
+            break;
+          }
+        }
+      }
+    }
+
+    function spawnFloatTag(x, y, text, tone = "emerald") {
+      if (reducedMotion) return;
+      if (floatTags.length >= 5) floatTags.shift();
+      floatTags.push({
+        x,
+        y: y - 10,
+        vy: -0.45,
+        text,
+        tone,
+        alpha: 0.78,
+      });
+    }
+
+    function resizeCanvas() {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const targetCount = desiredNodeCount();
+      if (nodes.length !== targetCount) {
+        createNodes();
+      } else {
+        for (const n of nodes) {
+          if (n.x > width) n.x = Math.random() * width;
+          if (n.y > height) n.y = Math.random() * height;
+        }
+      }
+      if (reducedMotion) renderFrame(false);
+    }
+
+    function spawnPulse(x, y, tone = "crimson", maxRadius = 240, speed = 4.6, dualRing = true, shockForce = 0.9) {
+      if (pulses.length > 8) pulses.shift();
+      pulses.push({
+        x,
+        y,
+        r: 6,
+        maxR: maxRadius,
+        speed,
+        alpha: 0.54,
+        tone,
+        dualRing,
+        shockForce,
+      });
+      if (reducedMotion) {
+        renderFrame(false);
+      } else if (!rafId && !document.hidden) {
+        rafId = requestAnimationFrame(loop);
+      }
+    }
+
+    function toneToRgb(tone) {
+      if (tone === "emerald") return "34, 197, 94";
+      if (tone === "amber") return "245, 158, 11";
+      return "225, 29, 72";
+    }
+
+    function renderFrame(stepPhysics) {
+      frameTick++;
+      smoothScrollY += ((window.scrollY || 0) - smoothScrollY) * 0.14;
+      ctx.clearRect(0, 0, width, height);
+
+      if (stepPhysics && frameTick % 26 === 0 && packets.length < 14) {
+        const roll = Math.random();
+        const tone = roll < 0.55 ? "crimson" : roll < 0.85 ? "emerald" : "amber";
+        spawnAmbientPacket(tone);
+      }
+
+      // 1. Advance & draw expanding radar PING / IRC-packet pulse rings
+      for (let i = pulses.length - 1; i >= 0; i--) {
+        const p = pulses[i];
+        if (stepPhysics) {
+          p.r += p.speed;
+          p.alpha = Math.max(0, 0.52 * (1 - p.r / p.maxR));
+        }
+        if (p.r >= p.maxR || p.alpha <= 0.008) {
+          pulses.splice(i, 1);
+          continue;
+        }
+
+        const primaryRgb = toneToRgb(p.tone);
+        const secondaryRgb = p.tone === "emerald" ? "225, 29, 72" : "34, 197, 94";
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(${primaryRgb}, ${p.alpha.toFixed(3)})`;
+        ctx.lineWidth = 1.35;
+        ctx.stroke();
+
+        if (p.dualRing && p.r > 20) {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r * 0.7, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(${secondaryRgb}, ${(p.alpha * 0.58).toFixed(3)})`;
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+        }
+      }
+
+      // 2. Update node positions, cursor magnetism & shockwave ripples
+      for (const n of nodes) {
+        const sy = nodeScreenY(n);
+        if (stepPhysics) {
+          if (pointer.active) {
+            const dx = pointer.x - n.x;
+            const dy = pointer.y - sy;
+            const distSq = dx * dx + dy * dy;
+            if (distSq > 20 && distSq < CURSOR_RADIUS * CURSOR_RADIUS) {
+              const dist = Math.sqrt(distSq);
+              const pull = (1 - dist / CURSOR_RADIUS) * ATTRACT_STRENGTH * n.depth;
+              n.vx += (dx / dist) * pull;
+              n.vy += (dy / dist) * pull;
+            }
+          }
+
+          n.energy *= 0.945;
+          for (const p of pulses) {
+            const dx = n.x - p.x;
+            const dy = sy - p.y;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            if (Math.abs(dist - p.r) < 30 && dist > 1) {
+              n.energy = Math.max(n.energy, 0.95);
+              n.energyTone = p.tone;
+              if (p.shockForce > 0) {
+                const kick = 0.14 * p.shockForce * n.depth;
+                n.vx += (dx / dist) * kick;
+                n.vy += (dy / dist) * kick;
+              }
+            }
+          }
+
+          // Gently spring back toward resting drift velocity
+          n.vx += (n.baseVx - n.vx) * 0.03;
+          n.vy += (n.baseVy - n.vy) * 0.03;
+          n.x += n.vx;
+          n.y += n.vy;
+
+          if (n.x < -16) n.x = width + 16;
+          else if (n.x > width + 16) n.x = -16;
+          if (n.y < -16) n.y = height + 16;
+          else if (n.y > height + 16) n.y = -16;
+        }
+      }
+
+      // 3. Draw connecting lines between nearby nodes
+      const connectSq = CONNECT_DIST * CONNECT_DIST;
+      const cursorSq = CURSOR_RADIUS * CURSOR_RADIUS;
+
+      for (let i = 0; i < nodes.length; i++) {
+        const a = nodes[i];
+        const ay = nodeScreenY(a);
+        const aCursorSq = pointer.active
+          ? (a.x - pointer.x) * (a.x - pointer.x) + (ay - pointer.y) * (ay - pointer.y)
+          : Infinity;
+        const aNearCursor = aCursorSq < cursorSq;
+
+        for (let j = i + 1; j < nodes.length; j++) {
+          const b = nodes[j];
+          const by = nodeScreenY(b);
+          const dx = a.x - b.x;
+          const dy = ay - by;
+          const dSq = dx * dx + dy * dy;
+          if (dSq > connectSq) continue;
+
+          const ratio = 1 - Math.sqrt(dSq) / CONNECT_DIST;
+          const bNearCursor =
+            pointer.active &&
+            (b.x - pointer.x) * (b.x - pointer.x) + (by - pointer.y) * (by - pointer.y) < cursorSq;
+          const pulseBoost = Math.max(a.energy, b.energy);
+
+          ctx.beginPath();
+          ctx.moveTo(a.x, ay);
+          ctx.lineTo(b.x, by);
+
+          if (aNearCursor && bNearCursor) {
+            ctx.strokeStyle = `rgba(225, 29, 72, ${(0.52 * ratio).toFixed(3)})`;
+            ctx.lineWidth = 1.15;
+          } else if (pulseBoost > 0.14) {
+            const rgb = toneToRgb(a.energy >= b.energy ? a.energyTone : b.energyTone);
+            ctx.strokeStyle = `rgba(${rgb}, ${(0.12 + 0.42 * pulseBoost * ratio).toFixed(3)})`;
+            ctx.lineWidth = 1.05;
+          } else {
+            ctx.strokeStyle = `rgba(161, 161, 170, ${(0.15 * ratio).toFixed(3)})`;
+            ctx.lineWidth = 0.75;
+          }
+          ctx.stroke();
+        }
+
+        // Connect nearby nodes to active cursor
+        if (aNearCursor) {
+          const cRatio = 1 - Math.sqrt(aCursorSq) / CURSOR_RADIUS;
+          ctx.beginPath();
+          ctx.moveTo(a.x, ay);
+          ctx.lineTo(pointer.x, pointer.y);
+          ctx.strokeStyle = `rgba(225, 29, 72, ${(0.44 * cRatio).toFixed(3)})`;
+          ctx.lineWidth = 0.95;
+          ctx.stroke();
+        }
+      }
+
+      // 4. Advance & draw travelling IRC data packets with fading trails
+      for (let i = packets.length - 1; i >= 0; i--) {
+        const pk = packets[i];
+        if (stepPhysics) {
+          pk.t += pk.speed;
+        }
+        if (pk.t >= 1) {
+          pk.to.energy = Math.max(pk.to.energy, 0.75);
+          pk.to.energyTone = pk.tone;
+          packets.splice(i, 1);
+          continue;
+        }
+        const ax = pk.from.x;
+        const ay = nodeScreenY(pk.from);
+        const bx = pk.to.x;
+        const by = nodeScreenY(pk.to);
+        const px = ax + (bx - ax) * pk.t;
+        const py = ay + (by - ay) * pk.t;
+        const tailT = Math.max(0, pk.t - 0.18);
+        const tx = ax + (bx - ax) * tailT;
+        const ty = ay + (by - ay) * tailT;
+        const rgb = toneToRgb(pk.tone);
+
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(px, py);
+        ctx.strokeStyle = `rgba(${rgb}, 0.72)`;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${rgb}, 0.95)`;
+        ctx.fill();
+      }
+
+      // 5. Draw nodes, breathing hub rings & tactical port labels
+      for (const n of nodes) {
+        const ny = nodeScreenY(n);
+        const nearCursor =
+          pointer.active &&
+          (n.x - pointer.x) * (n.x - pointer.x) + (ny - pointer.y) * (ny - pointer.y) < cursorSq;
+
+        if (n.isHub) {
+          const breathe = 0.5 + 0.5 * Math.sin(frameTick * 0.035 + n.phase);
+          ctx.beginPath();
+          ctx.arc(n.x, ny, n.r + 4.2 + breathe * 2.2 + n.energy * 2.5, 0, Math.PI * 2);
+          const ringRgb = n.energy > 0.2 ? toneToRgb(n.energyTone) : "225, 29, 72";
+          ctx.strokeStyle = `rgba(${ringRgb}, ${(0.16 + breathe * 0.14 + n.energy * 0.35).toFixed(3)})`;
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+        }
+
+        ctx.beginPath();
+        ctx.arc(n.x, ny, n.r + n.energy * 1.1, 0, Math.PI * 2);
+        if (n.energy > 0.18) {
+          const rgb = toneToRgb(n.energyTone);
+          ctx.fillStyle = `rgba(${rgb}, ${(0.58 + 0.38 * n.energy).toFixed(3)})`;
+        } else if (n.isCrimson || nearCursor) {
+          ctx.fillStyle = nearCursor ? "rgba(244, 63, 94, 0.88)" : "rgba(225, 29, 72, 0.68)";
+        } else {
+          ctx.fillStyle = `rgba(161, 161, 170, ${(0.32 + 0.18 * n.depth).toFixed(3)})`;
+        }
+        ctx.fill();
+
+        if (n.hubLabel && (nearCursor || n.energy > 0.22 || n.isHub)) {
+          const labelAlpha = nearCursor || n.energy > 0.22 ? 0.68 : 0.22;
+          const labelRgb = n.energy > 0.22 ? toneToRgb(n.energyTone) : nearCursor ? "244, 63, 94" : "161, 161, 170";
+          ctx.font = '600 9px "JetBrains Mono", monospace';
+          ctx.fillStyle = `rgba(${labelRgb}, ${labelAlpha.toFixed(2)})`;
+          ctx.fillText(n.hubLabel, n.x + 8, ny + 3);
+        }
+      }
+
+      // 6. Subtle tactical cursor radar reticle on desktop
+      if (pointer.active && !reducedMotion) {
+        ctx.save();
+        ctx.translate(pointer.x, pointer.y);
+        ctx.strokeStyle = "rgba(225, 29, 72, 0.24)";
+        ctx.lineWidth = 0.9;
+        ctx.setLineDash([4, 5]);
+        ctx.beginPath();
+        ctx.arc(0, 0, 16, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(-22, 0);
+        ctx.lineTo(-12, 0);
+        ctx.moveTo(12, 0);
+        ctx.lineTo(22, 0);
+        ctx.moveTo(0, -22);
+        ctx.lineTo(0, -12);
+        ctx.moveTo(0, 12);
+        ctx.lineTo(0, 22);
+        ctx.strokeStyle = "rgba(225, 29, 72, 0.32)";
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 7. Floating PING / PONG micro-readouts on click / terminal command
+      for (let i = floatTags.length - 1; i >= 0; i--) {
+        const ft = floatTags[i];
+        if (stepPhysics) {
+          ft.y += ft.vy;
+          ft.alpha -= 0.014;
+        }
+        if (ft.alpha <= 0.02) {
+          floatTags.splice(i, 1);
+          continue;
+        }
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillStyle = `rgba(${toneToRgb(ft.tone)}, ${ft.alpha.toFixed(3)})`;
+        ctx.fillText(ft.text, ft.x + 10, ft.y);
+      }
+    }
+
+    function loop() {
+      if (document.hidden || reducedMotion) {
+        rafId = null;
+        return;
+      }
+      renderFrame(true);
+      rafId = requestAnimationFrame(loop);
+    }
+
+    function startLoop() {
+      if (reducedMotion) {
+        renderFrame(false);
+        return;
+      }
+      if (!rafId && !document.hidden) {
+        rafId = requestAnimationFrame(loop);
+      }
+    }
+
+    function stopLoop() {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    }
+
+    const onPointerMove = (e) => {
+      pointer.x = e.clientX;
+      pointer.y = e.clientY;
+      pointer.active = true;
+      if (reducedMotion) renderFrame(false);
+    };
+
+    const onPointerLeave = () => {
+      pointer.active = false;
+      pointer.x = -9999;
+      pointer.y = -9999;
+      if (reducedMotion) renderFrame(false);
+    };
+
+    const onClick = (e) => {
+      if (reducedMotion) return;
+      spawnPulse(e.clientX, e.clientY, "crimson", 230, 4.8, true, 1.0);
+      spawnPacketBurstNear(e.clientX, e.clientY, "emerald", 5);
+      spawnFloatTag(e.clientX, e.clientY, `PING :${simPort} • ${simLatency}ms`, "emerald");
+    };
+
+    const onIrcPacket = (e) => {
+      if (reducedMotion) return;
+      const detail = e.detail || {};
+      const ox = typeof detail.originX === "number" ? detail.originX : width * 0.7;
+      const oy = typeof detail.originY === "number" ? detail.originY : height * 0.35;
+      const tone = detail.tone === "emerald" ? "emerald" : "crimson";
+      spawnPulse(ox, oy, tone, Math.max(width, height) * 0.62, 7.6, true, 1.3);
+      spawnPacketBurstNear(ox, oy, tone, 10);
+      const label = detail.command ? `TX ${String(detail.command).slice(0, 18)}` : "IRC PACKET";
+      spawnFloatTag(ox - 40, oy - 24, label, tone);
+    };
+
+    const onAmbientHop = (e) => {
+      if (reducedMotion || document.hidden) return;
+      const now = performance.now();
+      if (now - lastAmbientHopAt < 900) return;
+      lastAmbientHopAt = now;
+      const tone = e.detail?.isOp ? "crimson" : "emerald";
+      spawnAmbientPacket(tone);
+    };
+
+    const onResize = () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(resizeCanvas, 120);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) stopLoop();
+      else startLoop();
+    };
+
+    const onMotionChange = (e) => {
+      reducedMotion = e.matches;
+      if (reducedMotion) {
+        stopLoop();
+        pulses = [];
+        packets = [];
+        floatTags = [];
+        renderFrame(false);
+      } else {
+        startLoop();
+      }
+    };
+
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    document.addEventListener("pointerleave", onPointerLeave, { passive: true });
+    window.addEventListener("blur", onPointerLeave, { passive: true });
+    window.addEventListener("click", onClick, { passive: true });
+    window.addEventListener("irc-packet", onIrcPacket);
+    window.addEventListener("irc-ambient-hop", onAmbientHop);
+    window.addEventListener("resize", onResize, { passive: true });
+    document.addEventListener("visibilitychange", onVisibility);
+    motionQuery.addEventListener?.("change", onMotionChange);
+
+    resizeCanvas();
+    startLoop();
+
+    return () => {
+      stopLoop();
+      clearTimeout(resizeTimer);
+      window.removeEventListener("pointermove", onPointerMove);
+      document.removeEventListener("pointerleave", onPointerLeave);
+      window.removeEventListener("blur", onPointerLeave);
+      window.removeEventListener("click", onClick);
+      window.removeEventListener("irc-packet", onIrcPacket);
+      window.removeEventListener("irc-ambient-hop", onAmbientHop);
+      window.removeEventListener("resize", onResize);
+      document.removeEventListener("visibilitychange", onVisibility);
+      motionQuery.removeEventListener?.("change", onMotionChange);
+    };
+  })();
+
   window.addEventListener("pagehide", () => {
+    meshCleanup();
     clearTimerRegistry(simTimers);
     clearTimerRegistry(widgetTimers);
     clearTimeout(serverCopyResetTimer);
