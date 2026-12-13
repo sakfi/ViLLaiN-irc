@@ -54,7 +54,6 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -76,6 +75,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -106,12 +106,14 @@ import com.villain.mirc.core.storage.prefs.UserPreferencesSnapshot
 import com.villain.mirc.feature.chat.BufferTabItem
 import com.villain.mirc.feature.chat.ChannelAction
 import com.villain.mirc.feature.chat.ChannelActionSheet
+import com.villain.mirc.feature.chat.ChannelNicklistPanel
 import com.villain.mirc.feature.chat.ChatDisplaySettings
 import com.villain.mirc.feature.chat.ChatWorkspace
 import com.villain.mirc.feature.chat.LogSearchSheet
 import com.villain.mirc.feature.chat.NickAction
 import com.villain.mirc.feature.chat.NickActionPayload
 import com.villain.mirc.feature.chat.NickActionSheet
+import com.villain.mirc.feature.chat.RightSideNicklistDrawer
 import com.villain.mirc.feature.chat.ScriptManagerSheet
 import com.villain.mirc.feature.defense.DefenseRadarScreen
 import com.villain.mirc.update.GitHubReleaseParser
@@ -126,13 +128,13 @@ fun VillainShellScreen(
     stateSources: ShellStateSources,
     batteryOptimizationIgnored: Boolean,
     actions: ShellActions,
+    notificationOpenSignal: Int = 0,
 ) {
     val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
     val isCompact = windowSizeClass.windowWidthSizeClass == WindowWidthSizeClass.COMPACT
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
-    var showNickSheet by remember { mutableStateOf(false) }
     var showLogSearch by remember { mutableStateOf(false) }
     var logSearchChannelFilter by remember { mutableStateOf<String?>(null) }
     var showDccSheet by remember { mutableStateOf(false) }
@@ -146,6 +148,14 @@ fun VillainShellScreen(
     var serverPendingDelete by remember { mutableStateOf<ServerEntity?>(null) }
     var pendingInsertText by remember { mutableStateOf<String?>(null) }
     var showExitConfirmDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(notificationOpenSignal) {
+        if (notificationOpenSignal > 0) {
+            showSettings = false
+            openServersOnSettingsStart = false
+            showRadar = false
+        }
+    }
 
     BackHandler(enabled = showSettings) {
         showSettings = false
@@ -231,12 +241,10 @@ fun VillainShellScreen(
                 Icon(Icons.Default.Search, contentDescription = "Search & Export Logs")
             }
             if (isCompact) {
-                IconButton(
-                    onClick = { showNickSheet = true },
-                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-                ) {
-                    Icon(Icons.Default.Group, contentDescription = "Nicklist")
-                }
+                NicklistToggleIconButtonHost(
+                    stateSources = stateSources,
+                    onSetNicklistOpen = actions.onSetNicklistOpen,
+                )
             }
         }
 
@@ -280,44 +288,39 @@ fun VillainShellScreen(
                     ModalDrawerSheet(modifier = Modifier.width(300.dp)) { sidebar() }
                 },
             ) {
-                Scaffold(
-                    topBar = {
-                        TopAppBar(
-                            title = { topBarTitle() },
-                            navigationIcon = {
-                                if (showRadar) {
-                                    IconButton(onClick = { showRadar = false }) {
-                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Chat")
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Scaffold(
+                        topBar = {
+                            TopAppBar(
+                                title = { topBarTitle() },
+                                navigationIcon = {
+                                    if (showRadar) {
+                                        IconButton(onClick = { showRadar = false }) {
+                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Chat")
+                                        }
+                                    } else {
+                                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                            Icon(Icons.Default.Menu, contentDescription = "Channels")
+                                        }
                                     }
-                                } else {
-                                    IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                        Icon(Icons.Default.Menu, contentDescription = "Channels")
-                                    }
-                                }
-                            },
-                            actions = { topBarActions() },
-                        )
-                    },
-                ) { innerPadding ->
-                    Box(
-                        modifier = Modifier
-                            .padding(innerPadding)
-                            .consumeWindowInsets(innerPadding)
-                            .imePadding()
-                            .fillMaxSize(),
-                    ) { contentBody() }
-                }
-            }
-
-            if (showNickSheet) {
-                ModalBottomSheet(onDismissRequest = { showNickSheet = false }) {
-                    NicklistPaneHost(
-                        stateSources = stateSources,
-                        onNickClick = { nick ->
-                            showNickSheet = false
-                            selectedNickForAction = nick
+                                },
+                                actions = { topBarActions() },
+                            )
                         },
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .padding(innerPadding)
+                                .consumeWindowInsets(innerPadding)
+                                .imePadding()
+                                .fillMaxSize(),
+                        ) { contentBody() }
+                    }
+
+                    RightSideNicklistOverlayHost(
+                        stateSources = stateSources,
+                        onDismiss = { actions.onSetNicklistOpen(false) },
+                        onNickClick = { nick -> selectedNickForAction = nick },
                     )
                 }
             }
@@ -523,11 +526,23 @@ private fun BatteryPromptHost(
     val dismissedFlow = remember(stateSources) {
         stateSources.preferences.map { it.batteryPromptDismissed }.distinctUntilChanged()
     }
+    val hasConnectedServerFlow = remember(stateSources) {
+        stateSources.runtimeStates
+            .map { states ->
+                states.values.any {
+                    it.status == ConnectionStatus.REGISTERED || it.status == ConnectionStatus.CONNECTED
+                }
+            }
+            .distinctUntilChanged()
+    }
     val dismissed by dismissedFlow.collectAsStateWithLifecycle(initialValue = true)
-    if (!dismissed && !batteryOptimizationIgnored) {
-        Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-            BatteryOptimizationCard(onAllow = onAllow, onDismiss = onDismiss)
-        }
+    val hasConnectedServer by hasConnectedServerFlow.collectAsStateWithLifecycle(initialValue = false)
+
+    if (hasConnectedServer && !batteryOptimizationIgnored && !dismissed) {
+        BatteryOptimizationBanner(
+            onAllow = onAllow,
+            onDismiss = onDismiss,
+        )
     }
 }
 
@@ -693,10 +708,58 @@ private fun DefenseRadarPaneHost(
 }
 
 @Composable
+private fun NicklistToggleIconButtonHost(
+    stateSources: ShellStateSources,
+    onSetNicklistOpen: (Boolean) -> Unit,
+) {
+    val isNicklistOpen by stateSources.isNicklistOpen.collectAsStateWithLifecycle()
+    IconButton(
+        onClick = { onSetNicklistOpen(!isNicklistOpen) },
+        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Default.Group,
+            contentDescription = "Nicklist",
+            tint = if (isNicklistOpen) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+        )
+    }
+}
+
+@Composable
+private fun RightSideNicklistOverlayHost(
+    stateSources: ShellStateSources,
+    onDismiss: () -> Unit,
+    onNickClick: (String) -> Unit,
+) {
+    val isNicklistOpen by stateSources.isNicklistOpen.collectAsStateWithLifecycle()
+
+    BackHandler(enabled = isNicklistOpen) {
+        onDismiss()
+    }
+
+    RightSideNicklistDrawer(
+        visible = isNicklistOpen,
+        onDismiss = onDismiss,
+    ) {
+        NicklistPaneHost(
+            stateSources = stateSources,
+            onNickClick = onNickClick,
+            onClose = onDismiss,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+@Composable
 private fun NicklistPaneHost(
     stateSources: ShellStateSources,
     onNickClick: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onClose: (() -> Unit)? = null,
 ) {
     val runtimeStates by stateSources.runtimeStates.collectAsStateWithLifecycle()
     val selectedServerId by stateSources.selectedServerId.collectAsStateWithLifecycle()
@@ -706,9 +769,11 @@ private fun NicklistPaneHost(
         sortedActiveNicks(runtimeStates, selectedServerId, activeBuffer)
     }
 
-    NicklistPanel(
+    ChannelNicklistPanel(
         nicks = activeNicks,
         onNickClick = onNickClick,
+        channelName = activeBuffer,
+        onClose = onClose,
         modifier = modifier,
     )
 }
@@ -1046,6 +1111,7 @@ private fun buildShellUiState(
     selectedServerId: Long,
     runtimeStates: Map<Long, ServerRuntimeState>,
     activeBuffer: String,
+    isNicklistOpen: Boolean = false,
 ): ShellUiState {
     val selectedServer = servers.firstOrNull { it.id == selectedServerId } ?: servers.firstOrNull()
     val selectedRuntime = runtimeStates[selectedServerId]
@@ -1066,6 +1132,7 @@ private fun buildShellUiState(
         activeBuffer = activeBuffer,
         activePort = activePort,
         endpointLabel = endpointLabel,
+        isNicklistOpen = isNicklistOpen,
     )
 }
 
@@ -1513,27 +1580,44 @@ private fun StartupUpdateAvailableDialog(
 }
 
 @Composable
-private fun BatteryOptimizationCard(
+internal fun BatteryOptimizationBanner(
     onAllow: () -> Unit,
     onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-        modifier = Modifier.fillMaxWidth(),
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onAllow),
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Keep IRC Alive in Background", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            }
-            Text(
-                "Exclude ViLLaiN mIRC from Android battery optimization so TCP/TLS sockets survive Doze mode.",
-                style = MaterialTheme.typography.bodySmall,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.BatteryChargingFull,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onAllow) { Text("Allow Unrestricted") }
-                TextButton(onClick = onDismiss) { Text("Later") }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Background battery restriction is active — tap to keep IRC connected when screen is off",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Dismiss battery restriction banner",
+                )
             }
         }
     }
@@ -1863,47 +1947,6 @@ private fun DrawerBufferTabRow(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun NicklistPanel(
-    nicks: List<String>,
-    onNickClick: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier = modifier.padding(12.dp)) {
-        Text("NICKLIST (${nicks.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.height(8.dp))
-        if (nicks.isEmpty()) {
-            Text(
-                text = "No users in active buffer",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-            )
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                items(nicks, key = { it }) { nick ->
-                    Box(
-                        contentAlignment = Alignment.CenterStart,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .clip(MaterialTheme.shapes.small)
-                            .clickable { onNickClick(nick) }
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = nick,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
             }
         }

@@ -253,7 +253,7 @@ internal fun ServersSettingsSection(
             ) {
                 SettingSwitchRow(
                     title = "Keep Connection Alive in Background",
-                    description = "Use sticky remoteMessaging ForegroundService to survive Doze",
+                    description = "Use sticky remoteMessaging|dataSync ForegroundService with WakeLock & Wi-Fi lock to survive Doze",
                     checked = prefs.keepConnectionAlive,
                     onCheckedChange = callbacks.onSetKeepConnectionAlive,
                 )
@@ -262,15 +262,24 @@ internal fun ServersSettingsSection(
                     description = if (batteryOptimizationIgnored) {
                         "Unrestricted — recommended for persistent IRC sockets"
                     } else {
-                        "Optimized — OS may suspend background TCP/TLS sockets"
+                        "Optimized — OS may suspend background TCP/TLS sockets when switching apps"
                     },
                     onClick = callbacks.onRequestBatteryExemption,
                 )
-                OutlinedButton(
-                    onClick = callbacks.onRequestBatteryExemption,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                ) {
-                    Text("Configure Android Battery Optimization")
+                if (!batteryOptimizationIgnored) {
+                    Button(
+                        onClick = callbacks.onRequestBatteryExemption,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    ) {
+                        Text("Disable Battery Optimization (Keep Connected in Background)")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = callbacks.onRequestBatteryExemption,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    ) {
+                        Text("Review Battery Optimization Settings")
+                    }
                 }
             }
         }

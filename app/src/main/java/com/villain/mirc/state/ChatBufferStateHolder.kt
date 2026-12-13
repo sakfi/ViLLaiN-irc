@@ -3,13 +3,8 @@ package com.villain.mirc.state
 import android.content.Context
 import android.net.Uri
 import com.villain.mirc.BufferKey
-import com.villain.mirc.BufferStateCoordinator
 import com.villain.mirc.MainViewModel
-import com.villain.mirc.core.irc.IrcEvent
-import com.villain.mirc.core.irc.IrcEventBus
 import com.villain.mirc.core.irc.client.IrcConnectionManager
-import com.villain.mirc.core.irc.dcc.DccExtensionBlocklist
-import com.villain.mirc.core.irc.dcc.DccProtocol
 import com.villain.mirc.core.irc.protocol.IrcCommandBuilder
 import com.villain.mirc.core.irc.state.ConnectionStatus
 import com.villain.mirc.core.irc.state.IrcStateTracker
@@ -63,6 +58,7 @@ class ChatBufferStateHolder(
     private val applicationScope: CoroutineScope,
     private val appContext: Context,
     private val appPreferences: AppPreferences,
+    private val liveBufferStore: LiveBufferStore,
     private val preferencesFlow: StateFlow<UserPreferencesSnapshot>,
     private val serversFlow: StateFlow<List<ServerEntity>>,
     private val ignoresFlow: StateFlow<List<IgnoreRuleEntity>>,
@@ -74,33 +70,36 @@ class ChatBufferStateHolder(
     private val batchedMessageLogger: BatchedMessageLogger,
     private val ircConnectionManager: IrcConnectionManager,
     private val ircStateTracker: IrcStateTracker,
-    private val ircEventBus: IrcEventBus,
     private val slashAliasEngine: SlashAliasEngine,
     private val automationModules: AutomationModules,
     private val banManager: UltimateBanManager,
     private val mslScriptEngine: MslScriptEngine,
 ) {
-    private val bufferCoordinator = BufferStateCoordinator()
     private var searchLogsJob: Job? = null
 
     val runtimeStates: StateFlow<Map<Long, ServerRuntimeState>> = ircStateTracker.servers
 
-    private val _selectedServerId = MutableStateFlow(-1L)
-    val selectedServerId: StateFlow<Long> = _selectedServerId.asStateFlow()
+    val selectedServerId: StateFlow<Long> = liveBufferStore.selectedServerId
 
-    private val _isAway = MutableStateFlow(false)
-    val isAway: StateFlow<Boolean> = _isAway.asStateFlow()
+    val isAway: StateFlow<Boolean> = liveBufferStore.isAway
 
-    val unreadCounts: StateFlow<Map<BufferKey, Int>> = bufferCoordinator.unreadCounts
+    val unreadCounts: StateFlow<Map<BufferKey, Int>> = liveBufferStore.unreadCounts
 
-    val activeBuffer: StateFlow<String> = combine(_selectedServerId, bufferCoordinator.activeBufferByServer) { srvId, activeMap ->
+    val activeBuffer: StateFlow<String> = combine(
+        liveBufferStore.selectedServerId,
+        liveBufferStore.activeBufferByServer,
+    ) { srvId, activeMap ->
         activeMap[srvId].orEmpty()
-    }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), BufferKey.STATUS_BUFFER)
+    }.stateIn(
+        scope,
+        SharingStarted.WhileSubscribed(5_000),
+        liveBufferStore.activeBufferFor(liveBufferStore.selectedServerId.value),
+    )
 
     val buffers: StateFlow<List<BufferTabItem>> = combine(
-        _selectedServerId,
-        bufferCoordinator.buffersByServer,
-        bufferCoordinator.unreadCounts,
+        liveBufferStore.selectedServerId,
+        liveBufferStore.buffersByServer,
+        liveBufferStore.unreadCounts,
         preferencesFlow,
     ) { srvId, map, unreads, prefs ->
         val list = map[srvId].orEmpty().map { tab ->
@@ -108,14 +107,25 @@ class ChatBufferStateHolder(
             if (tab.unreadCount == unread) tab else tab.copy(unreadCount = unread)
         }
         if (prefs.tabSortAlphabetical) list.sortedBy { it.name.lowercase() } else list
-    }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.stateIn(
+        scope,
+        SharingStarted.WhileSubscribed(5_000),
+        liveBufferStore.tabsFor(liveBufferStore.selectedServerId.value),
+    )
 
     val messagesByBuffer: StateFlow<Map<String, List<ChatLineItem>>> = combine(
-        _selectedServerId,
-        bufferCoordinator.messagesByServerAndBuffer,
+        liveBufferStore.selectedServerId,
+        liveBufferStore.messagesByServerAndBuffer,
     ) { srvId, map ->
         map[srvId].orEmpty()
-    }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    }.stateIn(
+        scope,
+        SharingStarted.WhileSubscribed(5_000),
+        liveBufferStore.messagesByServerAndBuffer.value[liveBufferStore.selectedServerId.value].orEmpty(),
+    )
+
+    private val _isNicklistOpen = MutableStateFlow(false)
+    val isNicklistOpen: StateFlow<Boolean> = _isNicklistOpen.asStateFlow()
 
     private val _searchResults = MutableStateFlow<List<ChatLineItem>>(emptyList())
     val searchResults: StateFlow<List<ChatLineItem>> = _searchResults.asStateFlow()
@@ -123,223 +133,36 @@ class ChatBufferStateHolder(
     private val _exportStatus = MutableStateFlow<String?>(null)
     val exportStatus: StateFlow<String?> = _exportStatus.asStateFlow()
 
+    fun setNicklistOpen(open: Boolean) {
+        _isNicklistOpen.value = open
+    }
+
+    fun toggleNicklist() {
+        _isNicklistOpen.value = !_isNicklistOpen.value
+    }
+
     fun start() {
-        observeServerSelection()
-        observeLiveIrcEvents()
-    }
-
-    private fun observeServerSelection() {
-        scope.launch {
-            serversFlow.collect { list ->
-                if (list.isNotEmpty() && list.none { it.id == _selectedServerId.value }) {
-                    _selectedServerId.value = list.firstOrNull { it.isDefault }?.id ?: list.first().id
-                }
-            }
-        }
-    }
-
-    private fun observeLiveIrcEvents() {
-        scope.launch {
-            ircEventBus.events.collect { event ->
-                scope.launch(Dispatchers.Default) {
-                    mslScriptEngine.dispatchIrcEvent(event)
-                }
-                val prefs = preferencesFlow.value
-                val sid = event.serverId
-                when (event) {
-                    is IrcEvent.RawLine -> {
-                        if (prefs.showRawCommands) {
-                            val arrow = if (event.direction == IrcEvent.RawLine.Direction.IN) "<<" else ">>"
-                            appendLine(
-                                serverId = sid,
-                                bufferName = targetBufferFor(sid),
-                                sender = "RAW",
-                                content = "$arrow ${event.line}",
-                                type = "NOTICE",
-                                ts = event.timestampMillis,
-                            )
-                        }
-                    }
-                    is IrcEvent.PrivMsg -> {
-                        val isChan = BufferKey.isChannel(event.target)
-                        if (isChan) {
-                            val chanKey = UserPreferencesSnapshot.channelKey(networkNameFor(sid), event.target)
-                            if (chanKey in prefs.blacklistedChannels) return@collect
-                        }
-                        val myNick = runtimeStates.value[sid]?.currentNick?.ifBlank { null } ?: prefs.defaultNick
-                        bufferCoordinator.onIncomingPrivMsg(
-                            serverId = sid,
-                            target = event.target,
-                            senderNick = event.senderNick,
-                            message = event.message,
-                            isAction = event.isAction,
-                            timestampMillis = event.timestampMillis,
-                            currentNick = myNick,
-                            maxLines = prefs.maxScrollbackLines,
-                        )
-                    }
-                    is IrcEvent.Notice -> {
-                        appendLine(
-                            serverId = sid,
-                            bufferName = targetBufferFor(sid),
-                            sender = event.senderNick,
-                            content = "-${event.senderNick}- ${event.message}",
-                            type = "NOTICE",
-                            ts = event.timestampMillis,
-                        )
-                    }
-                    is IrcEvent.Connecting -> {
-                        appendLine(
-                            serverId = sid,
-                            bufferName = targetBufferFor(sid),
-                            sender = "SERVER",
-                            content = "*** Connecting to ${event.host}:${event.port}${if (event.useTls) " (TLS)" else ""}...",
-                            type = "NOTICE",
-                            ts = event.timestampMillis,
-                        )
-                    }
-                    is IrcEvent.SystemNotice -> {
-                        appendLine(
-                            serverId = sid,
-                            bufferName = targetBufferFor(sid),
-                            sender = "SERVER",
-                            content = event.text,
-                            type = "NOTICE",
-                            ts = event.timestampMillis,
-                        )
-                    }
-                    is IrcEvent.Registered -> {
-                        appendLine(
-                            serverId = sid,
-                            bufferName = targetBufferFor(sid),
-                            sender = "SERVER",
-                            content = "*** Connected to ${event.networkName} as ${event.currentNick}",
-                            type = "NOTICE",
-                            ts = event.timestampMillis,
-                        )
-                    }
-                    is IrcEvent.Disconnected -> {
-                        bufferCoordinator.onDisconnected(
-                            serverId = sid,
-                            willReconnect = event.willReconnect,
-                            userInitiated = event.userInitiated,
-                        )
-                        appendLine(
-                            serverId = sid,
-                            bufferName = targetBufferFor(sid),
-                            sender = "SERVER",
-                            content = "*** Disconnected (${event.reason})",
-                            type = "NOTICE",
-                            ts = event.timestampMillis,
-                        )
-                    }
-                    is IrcEvent.Join -> {
-                        val myNick = runtimeStates.value[sid]?.currentNick?.ifBlank { null } ?: prefs.defaultNick
-                        val isSelf = event.nick.equals(myNick, ignoreCase = true)
-                        bufferCoordinator.ensureBuffer(sid, event.channel)
-                        if (isSelf && bufferCoordinator.activeBufferFor(sid).isBlank()) {
-                            selectBuffer(event.channel, sid)
-                        }
-                        if (!prefs.hideJoinMessages) {
-                            appendLine(sid, event.channel, event.nick, "*** ${event.nick} joined ${event.channel}", "JOIN", event.timestampMillis)
-                        }
-                    }
-                    is IrcEvent.Part -> {
-                        val myNick = runtimeStates.value[sid]?.currentNick?.ifBlank { null } ?: prefs.defaultNick
-                        if (event.nick.equals(myNick, ignoreCase = true)) {
-                            bufferCoordinator.removeBuffer(sid, event.channel)
-                        } else if (!prefs.hidePartMessages) {
-                            appendLine(sid, event.channel, event.nick, "*** ${event.nick} left ${event.channel} (${event.reason})", "PART", event.timestampMillis)
-                        }
-                    }
-                    is IrcEvent.Quit -> {
-                        if (!prefs.hideQuitMessages) {
-                            appendLine(sid, targetBufferFor(sid), event.nick, "*** ${event.nick} quit (${event.reason})", "QUIT", event.timestampMillis)
-                        }
-                    }
-                    is IrcEvent.NickChange -> {
-                        appendLine(sid, targetBufferFor(sid), event.oldNick, "*** ${event.oldNick} is now known as ${event.newNick}", "NOTICE", event.timestampMillis)
-                    }
-                    is IrcEvent.ModeChange -> {
-                        val targetBuf = if (event.target.startsWith("#") || event.target.startsWith("&")) {
-                            event.target
-                        } else {
-                            targetBufferFor(sid)
-                        }
-                        val argSuffix = if (event.args.isNotEmpty()) " ${event.args.joinToString(" ")}" else ""
-                        appendLine(
-                            serverId = sid,
-                            bufferName = targetBuf,
-                            sender = event.setterNick,
-                            content = "*** ${event.setterNick} sets mode ${event.modes}$argSuffix",
-                            type = "NOTICE",
-                            ts = event.timestampMillis,
-                        )
-                    }
-                    is IrcEvent.Kick -> {
-                        val myNick = runtimeStates.value[sid]?.currentNick?.ifBlank { null } ?: prefs.defaultNick
-                        appendLine(sid, event.channel, event.kickerNick, "*** ${event.targetNick} kicked by ${event.kickerNick} (${event.reason})", "KICK", event.timestampMillis)
-                        if (event.targetNick.equals(myNick, ignoreCase = true) && !prefs.autoRejoinOnKick) {
-                            bufferCoordinator.removeBuffer(sid, event.channel)
-                        }
-                    }
-                    is IrcEvent.TopicChange -> {
-                        bufferCoordinator.updateTopic(sid, event.channel, event.topic)
-                    }
-                    is IrcEvent.Ctcp -> {
-                        if (event.command.equals("DCC", ignoreCase = true)) {
-                            val offer = DccProtocol.parseDccSend(event.args)
-                            if (offer != null) {
-                                val blocked = prefs.dccBlockDangerousExts && DccExtensionBlocklist.isBlocked(offer.safeFileName)
-                                val msg = if (blocked) {
-                                    "*** [DCC] Blocked dangerous file offer from ${event.senderNick}: ${offer.safeFileName}"
-                                } else {
-                                    "*** [DCC] Offer from ${event.senderNick}: ${offer.safeFileName} (${offer.fileSize} bytes) — open DCC Transfers in Settings"
-                                }
-                                appendLine(
-                                    serverId = sid,
-                                    bufferName = targetBufferFor(sid),
-                                    sender = "DCC",
-                                    content = msg,
-                                    type = "NOTICE",
-                                    ts = event.timestampMillis,
-                                )
-                            }
-                        }
-                    }
-                    else -> Unit
-                }
-            }
-        }
+        liveBufferStore.start()
     }
 
     fun selectServer(serverId: Long) {
-        _selectedServerId.value = serverId
+        liveBufferStore.selectServer(serverId)
     }
 
     fun selectBuffer(name: String, serverId: Long = activeServerId()) {
-        val canonical = bufferCoordinator.selectBuffer(serverId, name)
-        if (bufferCoordinator.shouldHydratePm(serverId, canonical)) {
-            val maxLines = preferencesFlow.value.maxScrollbackLines.coerceIn(100, 5000)
-            scope.launch {
-                batchedMessageLogger.flushNow()
-                val persisted = withContext(Dispatchers.IO) {
-                    runCatching {
-                        chatMessageDao.getRecentForBuffer(serverId, canonical, maxLines)
-                    }.getOrDefault(emptyList())
-                }
-                bufferCoordinator.mergePersistedHistory(
-                    serverId = serverId,
-                    bufferName = canonical,
-                    persistedNewestFirst = persisted,
-                    maxLines = maxLines,
-                )
-            }
-        }
+        liveBufferStore.selectBuffer(serverId, name, forceRoomBackfill = true)
+    }
+
+    fun openBufferFromNotification(serverId: Long, targetBuffer: String) {
+        liveBufferStore.openBufferFromNotification(serverId, targetBuffer)
+    }
+
+    fun hydrateActiveBufferIfNeeded() {
+        liveBufferStore.hydrateActiveBufferIfNeeded()
     }
 
     fun closePmBuffer(nick: String, serverId: Long = activeServerId()) {
-        bufferCoordinator.closePmBuffer(serverId, nick)
+        liveBufferStore.closePmBuffer(serverId, nick)
     }
 
     fun partAndCloseChannel(channel: String, serverId: Long = activeServerId()) {
@@ -348,31 +171,31 @@ class ChatBufferStateHolder(
             if (runtimeStates.value[serverId]?.status == ConnectionStatus.REGISTERED) {
                 ircConnectionManager.sendRaw(serverId, IrcCommandBuilder.part(channel, reason))
             }
-            bufferCoordinator.removeBuffer(serverId, channel)
+            liveBufferStore.removeBuffer(serverId, channel)
         }
     }
 
     fun clearBufferLogs(bufferName: String, serverId: Long = activeServerId()) {
-        bufferCoordinator.clearBufferLogs(serverId, bufferName)
+        liveBufferStore.clearBufferLogs(serverId, bufferName)
     }
 
     fun onServerDeleted(serverId: Long) {
-        bufferCoordinator.onDisconnected(serverId, willReconnect = false, userInitiated = true)
+        liveBufferStore.onDisconnected(serverId, willReconnect = false, userInitiated = true)
         IrcConnectionService.startDisconnect(appContext, serverId)
     }
 
     fun connectServer(serverId: Long) {
-        _selectedServerId.value = serverId
+        liveBufferStore.selectServer(serverId)
         IrcConnectionService.startConnect(appContext, serverId)
     }
 
     fun disconnectServer(serverId: Long) {
-        bufferCoordinator.closeQueryBuffers(serverId)
+        liveBufferStore.closeQueryBuffers(serverId)
         IrcConnectionService.startDisconnect(appContext, serverId)
     }
 
     fun reconnectServer(serverId: Long) {
-        _selectedServerId.value = serverId
+        liveBufferStore.selectServer(serverId)
         scope.launch {
             val status = runtimeStates.value[serverId]?.status ?: ConnectionStatus.DISCONNECTED
             if (status != ConnectionStatus.DISCONNECTED) {
@@ -445,7 +268,7 @@ class ChatBufferStateHolder(
                 val rest = parts.getOrNull(1).orEmpty().trim()
                 when (cmd) {
                     "me" -> if (rest.isNotEmpty() && bufferName.isNotBlank()) {
-                        val canonicalBuf = bufferCoordinator.resolveCanonicalName(serverId, bufferName)
+                        val canonicalBuf = liveBufferStore.resolveCanonicalName(serverId, bufferName)
                         val now = System.currentTimeMillis()
                         ircConnectionManager.sendRaw(serverId, IrcCommandBuilder.action(canonicalBuf, rest))
                         appendLine(serverId, canonicalBuf, myNick, rest, "ACTION", ts = now)
@@ -467,7 +290,7 @@ class ChatBufferStateHolder(
                         val chanToken = tokens[0]
                         val chan = if (chanToken.startsWith("#") || chanToken.startsWith("&")) chanToken else "#$chanToken"
                         val key = tokens.getOrNull(1)?.trim()?.ifBlank { null }
-                        bufferCoordinator.ensureBuffer(serverId, chan)
+                        liveBufferStore.ensureBuffer(serverId, chan)
                         selectBuffer(chan, serverId)
                         ircConnectionManager.joinChannel(serverId, chan, key)
                     }
@@ -485,7 +308,7 @@ class ChatBufferStateHolder(
                         if (targetChan.isNotBlank()) {
                             ircConnectionManager.sendRaw(serverId, IrcCommandBuilder.part(targetChan, reason))
                             if (runtimeStates.value[serverId]?.status != ConnectionStatus.REGISTERED) {
-                                bufferCoordinator.removeBuffer(serverId, targetChan)
+                                liveBufferStore.removeBuffer(serverId, targetChan)
                             }
                         }
                     }
@@ -513,7 +336,7 @@ class ChatBufferStateHolder(
                     }
                     "quit" -> {
                         val reason = rest.ifBlank { prefs.quitMessage }
-                        bufferCoordinator.closeQueryBuffers(serverId)
+                        liveBufferStore.closeQueryBuffers(serverId)
                         ircConnectionManager.disconnect(serverId, reason)
                     }
                     "away" -> {
@@ -544,7 +367,7 @@ class ChatBufferStateHolder(
                     }
                     "query", "q" -> if (rest.isNotEmpty()) {
                         val target = rest.substringBefore(" ")
-                        bufferCoordinator.ensureBuffer(serverId, target)
+                        liveBufferStore.ensureBuffer(serverId, target)
                         selectBuffer(target, serverId)
                     }
                     "kick", "k" -> {
@@ -569,10 +392,10 @@ class ChatBufferStateHolder(
                     appendLine(serverId, "", "ViLLaiN", "*** Join a channel first (e.g. /join #channel)", "NOTICE")
                     return@launch
                 }
-                if (_isAway.value && prefs.autoUnawayOnSend) {
+                if (isAway.value && prefs.autoUnawayOnSend) {
                     setAwayStatus(away = false)
                 }
-                val canonicalBuf = bufferCoordinator.resolveCanonicalName(serverId, bufferName)
+                val canonicalBuf = liveBufferStore.resolveCanonicalName(serverId, bufferName)
                 val decorated = MainViewModel.applyOutgoingDecoration(rawText, prefs)
                 val now = System.currentTimeMillis()
                 ircConnectionManager.sendMessage(serverId, canonicalBuf, decorated)
@@ -594,13 +417,13 @@ class ChatBufferStateHolder(
     }
 
     fun toggleAway() {
-        val nextAway = !_isAway.value
+        val nextAway = !isAway.value
         setAwayStatus(away = nextAway, reason = preferencesFlow.value.awayDefaultReason)
     }
 
     private fun setAwayStatus(away: Boolean, reason: String = "") {
         val serverId = activeServerId()
-        _isAway.value = away
+        liveBufferStore.setAway(away)
         scope.launch {
             if (away) {
                 val effective = reason.ifBlank { "Away from keyboard" }
@@ -618,7 +441,7 @@ class ChatBufferStateHolder(
         val network = networkNameFor(serverId)
         val prefs = preferencesFlow.value
         val chanState = runtimeStates.value[serverId]?.channels?.get(channel.lowercase())
-        val bufTab = bufferCoordinator.tabsFor(serverId).firstOrNull { it.name.equals(channel, ignoreCase = true) }
+        val bufTab = liveBufferStore.tabsFor(serverId).firstOrNull { it.name.equals(channel, ignoreCase = true) }
         val key = UserPreferencesSnapshot.channelKey(network, channel)
         return ChannelActionState(
             channel = channel,
@@ -647,7 +470,7 @@ class ChatBufferStateHolder(
                 ChannelAction.LeaveChannel -> {
                     ircConnectionManager.sendRaw(serverId, IrcCommandBuilder.part(channel, prefs.partMessage))
                     if (runtimeStates.value[serverId]?.status != ConnectionStatus.REGISTERED) {
-                        bufferCoordinator.removeBuffer(serverId, channel)
+                        liveBufferStore.removeBuffer(serverId, channel)
                     }
                 }
                 ChannelAction.ViewTopic -> {
@@ -681,7 +504,7 @@ class ChatBufferStateHolder(
                 ChannelAction.ToggleBookmark -> appPreferences.toggleBookmarkedChannel(network, channel)
                 ChannelAction.ToggleFavorite -> appPreferences.toggleFavoriteChannel(network, channel)
                 is ChannelAction.SaveNote -> appPreferences.setChannelNote(network, channel, action.note)
-                ChannelAction.ClearBuffer -> bufferCoordinator.clearBufferLogs(serverId, channel)
+                ChannelAction.ClearBuffer -> liveBufferStore.clearBufferLogs(serverId, channel)
                 ChannelAction.ToggleBlacklist -> appPreferences.toggleBlacklistedChannel(network, channel)
                 is ChannelAction.ExecuteScriptMenu -> mslScriptEngine.executeMenuItem(action.menuItemId, serverId, channel)
                 ChannelAction.SearchHistory,
@@ -747,7 +570,7 @@ class ChatBufferStateHolder(
                 NickAction.WHOIS -> ircConnectionManager.sendRaw(serverId, IrcCommandBuilder.whois(cleanNick))
                 NickAction.WHOWAS -> ircConnectionManager.sendRaw(serverId, IrcCommandBuilder.whowas(cleanNick))
                 NickAction.QUERY -> {
-                    bufferCoordinator.ensureBuffer(serverId, cleanNick)
+                    liveBufferStore.ensureBuffer(serverId, cleanNick)
                     selectBuffer(cleanNick, serverId)
                 }
                 NickAction.MENTION,
@@ -990,13 +813,13 @@ class ChatBufferStateHolder(
         scope.launch(Dispatchers.IO) {
             batchedMessageLogger.flushNow()
             runCatching { chatMessageDao.clearAll() }
-            bufferCoordinator.clearAllMessages()
+            liveBufferStore.clearAllMessages()
             _searchResults.value = emptyList()
         }
     }
 
     fun activeServerId(): Long {
-        val selected = _selectedServerId.value
+        val selected = selectedServerId.value
         if (serversFlow.value.any { it.id == selected } || runtimeStates.value.containsKey(selected)) {
             return selected
         }
@@ -1013,7 +836,7 @@ class ChatBufferStateHolder(
             ?: 1L
     }
 
-    fun targetBufferFor(serverId: Long): String = bufferCoordinator.activeBufferFor(serverId)
+    fun targetBufferFor(serverId: Long): String = liveBufferStore.targetBufferFor(serverId)
 
     fun appendNotice(serverId: Long, targetBuffer: String, sender: String, content: String) {
         val buf = targetBuffer.ifBlank { targetBufferFor(serverId) }
@@ -1033,14 +856,13 @@ class ChatBufferStateHolder(
         type: String,
         ts: Long = System.currentTimeMillis(),
     ) {
-        bufferCoordinator.appendLine(
+        liveBufferStore.appendLine(
             serverId = serverId,
             bufferName = bufferName,
             sender = sender,
             content = content,
             type = type,
             ts = ts,
-            maxLines = preferencesFlow.value.maxScrollbackLines,
         )
     }
 

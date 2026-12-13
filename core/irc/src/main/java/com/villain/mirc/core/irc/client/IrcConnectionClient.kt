@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -110,6 +111,7 @@ class IrcConnectionClient(
     internal val delayFn: suspend (Long) -> Unit = { delay(it) },
     internal val randomDigitsProvider: () -> Int = { Random.nextInt(10, 100) },
     private val sharedSelectorManager: SelectorManager? = null,
+    internal val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
     data class SessionAttemptOutcome(
         val registered: Boolean,
@@ -120,7 +122,9 @@ class IrcConnectionClient(
         internal const val CONNECT_TIMEOUT_MS = 15_000L
         internal const val REGISTRATION_TIMEOUT_MS = 15_000L
         internal const val CAP_TIMEOUT_MS = 2_000L
-        private const val LAG_TIMEOUT_MS = 60_000L
+        internal const val IDLE_PING_THRESHOLD_MS = 45_000L
+        internal const val PING_RESPONSE_TIMEOUT_MS = 20_000L
+        internal const val KEEPALIVE_PING_TOKEN = "keepalive"
         private const val MAX_BACKOFF_MS = 30_000L
         private const val AUTO_ID_THROTTLE_MS = 5_000L
 
@@ -196,6 +200,7 @@ class IrcConnectionClient(
     private var lastAutoIdTimestampMs: Long = 0L
     private var nickServConfirmed: CompletableDeferred<Unit>? = null
     private val lastActivityMs = AtomicLong(0L)
+    private val inboundFrameSeq = AtomicLong(0L)
     private val lastPingSentMs = AtomicLong(0L)
 
     internal val currentPortIndexForTest: Int
@@ -418,9 +423,68 @@ class IrcConnectionClient(
         }
     }
 
+    internal fun recordInboundActivity() {
+        lastActivityMs.set(clockMs())
+        inboundFrameSeq.incrementAndGet()
+    }
+
     internal suspend fun handleIncomingLineForTest(line: String, sessionScope: CoroutineScope) {
+        recordInboundActivity()
         val parsed = IrcMessageParser.parse(line) ?: return
         handleMessage(parsed, sessionScope)
+    }
+
+    /**
+     * Lightweight client-side keepalive heartbeat watchdog:
+     * - If no inbound data has arrived for [idleThresholdMs] (default 45s), sends `PING :keepalive`.
+     * - If no `PONG` or any other inbound frame arrives within [pongTimeoutMs] (default 20s) after
+     *   that probe, treats the socket as half-open/stalled, closes it cleanly, and triggers
+     *   immediate auto-reconnect via [onStalled].
+     */
+    internal suspend fun runKeepaliveWatchdog(
+        idleThresholdMs: Long = IDLE_PING_THRESHOLD_MS,
+        pongTimeoutMs: Long = PING_RESPONSE_TIMEOUT_MS,
+        onStalled: suspend () -> Unit = {
+            if (config.autoReconnect) {
+                forceReconnectNow()
+            } else {
+                closeActiveSocket()
+            }
+        },
+    ) {
+        while (currentCoroutineContext().isActive && !manualDisconnect) {
+            val now = clockMs()
+            val lastInbound = lastActivityMs.get().takeIf { it > 0L } ?: now.also { lastActivityMs.set(it) }
+            val elapsedSinceInbound = (now - lastInbound).coerceAtLeast(0L)
+            val waitBeforeProbe = idleThresholdMs - elapsedSinceInbound
+            if (waitBeforeProbe > 0L) {
+                delayFn(waitBeforeProbe)
+                continue
+            }
+
+            val seqBeforeProbe = inboundFrameSeq.get()
+            val probeSentAt = clockMs()
+            lastPingSentMs.set(probeSentAt)
+            runCatching {
+                sendRawInternal(IrcCommandBuilder.ping(KEEPALIVE_PING_TOKEN), priority = true)
+            }
+
+            delayFn(pongTimeoutMs)
+            if (manualDisconnect) break
+
+            val receivedAnyFrameSinceProbe = inboundFrameSeq.get() != seqBeforeProbe
+            if (!receivedAnyFrameSinceProbe) {
+                lastServerError = "Keepalive PING timeout (${pongTimeoutMs / 1000}s without response)"
+                eventBus.emit(
+                    IrcEvent.SystemNotice(
+                        config.serverId,
+                        "Keepalive watchdog timeout (${pongTimeoutMs / 1000}s after PING :$KEEPALIVE_PING_TOKEN); reconnecting immediately...",
+                    )
+                )
+                onStalled()
+                break
+            }
+        }
     }
 
     internal suspend fun sendInitialRegistration(sessionScope: CoroutineScope) {
@@ -528,6 +592,7 @@ class IrcConnectionClient(
         val socket = withTimeoutOrNull(CONNECT_TIMEOUT_MS) {
             val rawSocket = aSocket(selector).tcp().connect(config.host, port) {
                 keepAlive = true
+                noDelay = true
             }
             if (config.useTls) {
                 try {
@@ -548,7 +613,7 @@ class IrcConnectionClient(
             val readChannel = socket.openReadChannel()
             val newWriteChannel = socket.openWriteChannel(autoFlush = false)
             setActiveConnection(socket, newWriteChannel)
-            lastActivityMs.set(System.currentTimeMillis())
+            lastActivityMs.set(clockMs())
 
             stateTracker.updateStatus(
                 serverId = config.serverId,
@@ -571,35 +636,15 @@ class IrcConnectionClient(
             // Immediately send CAP LS 302, PASS (if configured), NICK, and USER without blocking on CAP
             sendInitialRegistration(parentScope)
 
-            // Configurable idle-gated PING/PONG lag watchdog
-            val pingIntervalMs = config.lagPingIntervalMs.coerceIn(10_000L, 300_000L)
-            val lagTimeoutMs = (pingIntervalMs * 2).coerceAtLeast(LAG_TIMEOUT_MS)
+            // Active client-side keepalive PING watchdog (45s idle probe -> 20s response timeout)
             watchdogJob = parentScope.launch(ioDispatcher) {
-                while (isActive) {
-                    delayFn(pingIntervalMs)
-                    val idleMs = System.currentTimeMillis() - lastActivityMs.get()
-                    if (idleMs >= lagTimeoutMs) {
-                        eventBus.emit(
-                            IrcEvent.SystemNotice(
-                                config.serverId,
-                                "Lag watchdog timeout (>${lagTimeoutMs / 1000}s); reconnecting...",
-                            )
-                        )
-                        closeActiveSocket()
-                        break
-                    }
-                    if (idleMs >= pingIntervalMs) {
-                        val token = "villain-${System.currentTimeMillis()}"
-                        lastPingSentMs.set(System.currentTimeMillis())
-                        runCatching { sendRaw(IrcCommandBuilder.ping(token), priority = true) }
-                    }
-                }
+                runKeepaliveWatchdog()
             }
 
             val lineReader = IrcLineReader(readChannel)
             while (parentScope.isActive && !manualDisconnect) {
                 val line = lineReader.readLine() ?: break
-                lastActivityMs.set(System.currentTimeMillis())
+                recordInboundActivity()
                 eventBus.emit(IrcEvent.RawLine(config.serverId, IrcEvent.RawLine.Direction.IN, line))
                 val parsed = IrcMessageParser.parse(line) ?: continue
                 handleMessage(parsed, parentScope)
@@ -645,7 +690,7 @@ class IrcConnectionClient(
             "PONG" -> {
                 val sent = lastPingSentMs.getAndSet(0L)
                 if (sent > 0L) {
-                    val lag = (System.currentTimeMillis() - sent).coerceAtLeast(0L)
+                    val lag = (clockMs() - sent).coerceAtLeast(0L)
                     stateTracker.updateLag(config.serverId, lag)
                     eventBus.emit(IrcEvent.LagUpdate(config.serverId, lag))
                 }

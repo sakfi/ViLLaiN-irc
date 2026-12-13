@@ -334,4 +334,88 @@ class BufferBehaviorTest {
             com.villain.mirc.state.ChatBufferStateHolder.formatModeCommand("", "+b"),
         )
     }
+
+    @Test
+    fun channelHistoryBackfill_mergesPersistedRoomHistoryWithLiveLinesWithoutDuplicatesAndRespectsClearCutoff() {
+        val coordinator = BufferStateCoordinator(initialLocalMsgId = 2_000L)
+        val serverId = 1L
+        val channel = "#bangladesh"
+
+        coordinator.ensureBuffer(serverId, channel)
+        assertTrue(coordinator.shouldHydrateBuffer(serverId, channel))
+
+        // Live message arrives in memory while connected
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = channel,
+            senderNick = "Rahim",
+            message = "Live message in #bangladesh",
+            isAction = false,
+            timestampMillis = 20_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+
+        // Room returns newest-first persisted rows including an older row and a duplicate of the live row
+        val persistedNewestFirst = listOf(
+            ChatMessageEntity(
+                id = 52L,
+                serverId = serverId,
+                bufferName = channel,
+                senderNick = "Rahim",
+                content = "Live message in #bangladesh",
+                messageType = "PRIVMSG",
+                timestampMillis = 20_000L,
+            ),
+            ChatMessageEntity(
+                id = 51L,
+                serverId = serverId,
+                bufferName = "#Bangladesh",
+                senderNick = "Karim",
+                content = "Earlier Room message",
+                messageType = "PRIVMSG",
+                timestampMillis = 10_000L,
+            ),
+        )
+
+        coordinator.mergePersistedHistory(
+            serverId = serverId,
+            bufferName = channel,
+            persistedNewestFirst = persistedNewestFirst,
+            maxLines = 500,
+        )
+
+        assertFalse(coordinator.shouldHydrateBuffer(serverId, channel))
+        val merged = coordinator.messagesFor(serverId, channel)
+        assertEquals(2, merged.size)
+        assertEquals("Earlier Room message", merged[0].content)
+        assertEquals("Live message in #bangladesh", merged[1].content)
+
+        // Clearing channel logs records cutoff so stale Room rows do not resurrect
+        coordinator.clearBufferLogs(serverId, channel)
+        assertTrue(coordinator.isExplicitlyCleared(serverId, channel))
+        assertTrue(coordinator.messagesFor(serverId, channel).isEmpty())
+
+        coordinator.mergePersistedHistory(
+            serverId = serverId,
+            bufferName = channel,
+            persistedNewestFirst = persistedNewestFirst,
+            maxLines = 500,
+        )
+        assertTrue(coordinator.messagesFor(serverId, channel).isEmpty())
+
+        // Fresh live message after clearing still appears normally
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = channel,
+            senderNick = "Nadia",
+            message = "Fresh message after clear",
+            isAction = false,
+            timestampMillis = System.currentTimeMillis() + 5_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+        assertEquals(1, coordinator.messagesFor(serverId, channel).size)
+        assertEquals("Fresh message after clear", coordinator.messagesFor(serverId, channel)[0].content)
+    }
 }

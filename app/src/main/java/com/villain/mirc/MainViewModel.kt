@@ -8,7 +8,6 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.villain.mirc.core.formatting.MircFormatter
-import com.villain.mirc.core.irc.IrcEventBus
 import com.villain.mirc.core.irc.client.IrcConnectionManager
 import com.villain.mirc.core.irc.dcc.DccTransferItem
 import com.villain.mirc.core.irc.dcc.DccTransferManager
@@ -50,6 +49,7 @@ import com.villain.mirc.feature.chat.NickActionPayload
 import com.villain.mirc.service.MediaStoreDccStorage
 import com.villain.mirc.state.ChatBufferStateHolder
 import com.villain.mirc.state.DccAndUpdateStateHolder
+import com.villain.mirc.state.LiveBufferStore
 import com.villain.mirc.state.ScriptingAndDefenseStateHolder
 import com.villain.mirc.state.ServerSettingsStateHolder
 import com.villain.mirc.update.GitHubUpdateManager
@@ -85,7 +85,7 @@ class MainViewModel @Inject constructor(
     batchedMessageLogger: BatchedMessageLogger,
     ircConnectionManager: IrcConnectionManager,
     ircStateTracker: IrcStateTracker,
-    ircEventBus: IrcEventBus,
+    liveBufferStore: LiveBufferStore,
     slashAliasEngine: SlashAliasEngine,
     automationModules: AutomationModules,
     defenseEngine: UltimateDefenseEngine,
@@ -127,6 +127,7 @@ class MainViewModel @Inject constructor(
         },
         onAutoConnectServer = { serverId -> _chatBuffers.connectServer(serverId) },
         onServerDeleted = { serverId -> _chatBuffers.onServerDeleted(serverId) },
+        claimStartupAutoConnect = { liveBufferStore.claimStartupAutoConnect() },
     )
 
     val scriptingAndDefense: ScriptingAndDefenseStateHolder = ScriptingAndDefenseStateHolder(
@@ -154,6 +155,7 @@ class MainViewModel @Inject constructor(
         applicationScope = applicationScope,
         appContext = appContext,
         appPreferences = appPreferences,
+        liveBufferStore = liveBufferStore,
         preferencesFlow = serverSettings.preferences,
         serversFlow = serverSettings.servers,
         ignoresFlow = serverSettings.ignores,
@@ -165,7 +167,6 @@ class MainViewModel @Inject constructor(
         batchedMessageLogger = batchedMessageLogger,
         ircConnectionManager = ircConnectionManager,
         ircStateTracker = ircStateTracker,
-        ircEventBus = ircEventBus,
         slashAliasEngine = slashAliasEngine,
         automationModules = automationModules,
         banManager = banManager,
@@ -208,6 +209,7 @@ class MainViewModel @Inject constructor(
     val activeBuffer: StateFlow<String> get() = chatBuffers.activeBuffer
     val buffers: StateFlow<List<BufferTabItem>> get() = chatBuffers.buffers
     val messagesByBuffer: StateFlow<Map<String, List<ChatLineItem>>> get() = chatBuffers.messagesByBuffer
+    val isNicklistOpen: StateFlow<Boolean> get() = chatBuffers.isNicklistOpen
     val searchResults: StateFlow<List<ChatLineItem>> get() = chatBuffers.searchResults
     val exportStatus: StateFlow<String?> get() = chatBuffers.exportStatus
 
@@ -235,6 +237,11 @@ class MainViewModel @Inject constructor(
     fun selectServer(serverId: Long) = chatBuffers.selectServer(serverId)
     fun selectBuffer(bufferName: String, serverId: Long = chatBuffers.activeServerId()) =
         chatBuffers.selectBuffer(bufferName, serverId)
+    fun openBufferFromNotification(serverId: Long, targetBuffer: String) =
+        chatBuffers.openBufferFromNotification(serverId, targetBuffer)
+    fun hydrateActiveBufferIfNeeded() = chatBuffers.hydrateActiveBufferIfNeeded()
+    fun setNicklistOpen(open: Boolean) = chatBuffers.setNicklistOpen(open)
+    fun toggleNicklist() = chatBuffers.toggleNicklist()
     fun closePmBuffer(nick: String, serverId: Long = chatBuffers.activeServerId()) =
         chatBuffers.closePmBuffer(nick, serverId)
     fun partAndCloseChannel(channel: String, serverId: Long = chatBuffers.activeServerId()) =

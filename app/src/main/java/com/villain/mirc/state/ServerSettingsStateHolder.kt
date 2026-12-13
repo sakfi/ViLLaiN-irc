@@ -44,6 +44,7 @@ class ServerSettingsStateHolder(
     private val onSelectDefaultServer: (Long) -> Unit,
     private val onAutoConnectServer: (Long) -> Unit,
     private val onServerDeleted: (Long) -> Unit,
+    private val claimStartupAutoConnect: () -> Boolean = { true },
 ) {
     private val autoConnectChecked = AtomicBoolean(false)
 
@@ -152,6 +153,7 @@ class ServerSettingsStateHolder(
 
     private suspend fun maybeAutoConnectOnStartupSuspend() {
         if (!autoConnectChecked.compareAndSet(false, true)) return
+        if (!claimStartupAutoConnect()) return
         val prefs = runCatching { appPreferences.preferencesFlow.first() }.getOrNull() ?: return
         if (!prefs.autoConnectOnStartup) return
         val savedServers = serverDao.getAll()

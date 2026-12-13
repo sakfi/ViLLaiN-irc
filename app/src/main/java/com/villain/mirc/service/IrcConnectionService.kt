@@ -1,6 +1,7 @@
 package com.villain.mirc.service
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,6 +13,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -42,6 +44,7 @@ import com.villain.mirc.core.storage.prefs.UserPreferencesSnapshot
 import com.villain.mirc.core.storage.security.CredentialVault
 import com.villain.mirc.di.ApplicationScope
 import com.villain.mirc.feature.chat.ChatTextHelpers
+import com.villain.mirc.state.LiveBufferStore
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,24 +74,32 @@ class IrcConnectionService : Service() {
     @Inject lateinit var defenseCoordinator: DefenseCoordinator
     @Inject lateinit var dccTransferManager: DccTransferManager
     @Inject lateinit var appPreferences: AppPreferences
+    @Inject lateinit var liveBufferStore: LiveBufferStore
     @Inject @ApplicationScope lateinit var applicationScope: CoroutineScope
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val networkCallbackSync = Any()
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val lastActiveNetwork = AtomicReference<Network?>(null)
+    private val networkLostPending = AtomicBoolean(false)
     private val isStopping = AtomicBoolean(false)
     private val alertNotificationSeq = AtomicInteger(2000)
     internal val foregroundNotificationPosts = AtomicInteger(0)
 
-    private val wakeLockLock = Any()
-    private var reconnectWakeLock: PowerManager.WakeLock? = null
+    private val connectionLockSync = Any()
+    private var connectionWakeLock: PowerManager.WakeLock? = null
+    private var connectionWifiLock: WifiManager.WifiLock? = null
+    private val lockedServerIds = mutableSetOf<Long>()
 
     @Volatile
     private var latestStartId: Int = -1
 
     @Volatile
     private var latestPrefs: UserPreferencesSnapshot = UserPreferencesSnapshot()
+
+    @Volatile
+    private var latestNotificationSummary: String = "Starting ViLLaiN mIRC..."
 
     private val credentialsProvider = object : IrcCredentialsProvider {
         override fun getSaslCredentials(network: String): Pair<String, String>? =
@@ -105,18 +116,18 @@ class IrcConnectionService : Service() {
         super.onCreate()
         isStopping.set(false)
         createNotificationChannels()
-        startForegroundCompat(buildNotification("Starting ViLLaiN mIRC..."))
+        startForegroundCompat(buildNotification(latestNotificationSummary))
 
         serviceScope.launch {
             appPreferences.preferencesFlow.collect { latestPrefs = it }
         }
 
+        liveBufferStore.start()
         batchedMessageLogger.start(applicationScope)
         defenseCoordinator.start(serviceScope)
         dccTransferManager.start(applicationScope)
         observeEventsForLoggingAndAlerts()
         observeStateForNotification()
-        registerNetworkHandoffCallback()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -141,7 +152,6 @@ class IrcConnectionService : Service() {
                         }
                         if (targets.isNotEmpty()) {
                             isStopping.set(false)
-                            acquireBriefWakeLock()
                             for (entity in targets) {
                                 connectServerEntity(entity, prefs)
                             }
@@ -160,10 +170,12 @@ class IrcConnectionService : Service() {
                 }
             }
             ACTION_CONNECT -> {
-                isStopping.set(false)
+                if (isStopping.getAndSet(false)) {
+                    startForegroundCompat(buildNotification(latestNotificationSummary))
+                }
                 val serverId = intent.getLongExtra(EXTRA_SERVER_ID, -1L)
                 if (serverId > 0L) {
-                    acquireBriefWakeLock()
+                    acquireConnectionLocksForServer(serverId)
                     serviceScope.launch {
                         val prefs = runCatching { appPreferences.preferencesFlow.first() }.getOrDefault(latestPrefs)
                         latestPrefs = prefs
@@ -171,7 +183,7 @@ class IrcConnectionService : Service() {
                         if (entity != null) {
                             connectServerEntity(entity, prefs)
                         } else {
-                            releaseWakeLockIfNoPendingConnections()
+                            releaseConnectionLocksForServer(serverId)
                             stopForegroundAndSelfIfIdle(startId)
                         }
                     }
@@ -187,16 +199,19 @@ class IrcConnectionService : Service() {
                     val quitMsg = latestPrefs.quitMessage.ifBlank { UserPreferencesSnapshot.DEFAULT_QUIT_MESSAGE }
                     if (serverId > 0L) {
                         connectionManager.disconnect(serverId, quitMsg)
+                        releaseConnectionLocksForServer(serverId)
                     } else {
                         connectionManager.disconnectAll(quitMsg)
+                        releaseAllConnectionLocks()
                     }
                     stopForegroundAndSelfIfIdle(startId)
                 }
             }
             ACTION_RECONNECT_ALL -> {
-                isStopping.set(false)
+                if (isStopping.getAndSet(false)) {
+                    startForegroundCompat(buildNotification(latestNotificationSummary))
+                }
                 if (connectionManager.hasActiveClients()) {
-                    acquireBriefWakeLock()
                     connectionManager.onNetworkChanged()
                 } else {
                     serviceScope.launch {
@@ -213,14 +228,14 @@ class IrcConnectionService : Service() {
     override fun onDestroy() {
         isStopping.set(true)
         unregisterNetworkCallback()
-        releaseWakeLock()
+        releaseAllConnectionLocks()
         defenseCoordinator.stop()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
         val quitMsg = latestPrefs.quitMessage.ifBlank { UserPreferencesSnapshot.DEFAULT_QUIT_MESSAGE }
         // Send QUIT / disconnectAll cleanly while sockets are still active, with a brief bounded timeout
         // before cancelling serviceScope. Do NOT stop @ApplicationScope singletons (dccTransferManager,
-        // batchedMessageLogger) since they outlive service restarts; flush pending logs asynchronously.
+        // batchedMessageLogger, liveBufferStore) since they outlive service restarts; flush logs asynchronously.
         runBlocking(Dispatchers.IO) {
             withTimeoutOrNull(DESTROY_DISCONNECT_TIMEOUT_MS.milliseconds) {
                 runCatching { connectionManager.disconnectAll(quitMsg) }
@@ -284,6 +299,7 @@ class IrcConnectionService : Service() {
             ctcpVersionReply = prefs.ctcpVersionReply,
             quitMessage = prefs.quitMessage,
         )
+        acquireConnectionLocksForServer(entity.id)
         connectionManager.connect(serviceScope, config, credentialsProvider)
     }
 
@@ -293,7 +309,8 @@ class IrcConnectionService : Service() {
         // Re-check after suspending flush so a concurrent ACTION_CONNECT start intent is never killed mid-flight.
         if (connectionManager.hasActiveClients() || startId != latestStartId) return
         isStopping.set(true)
-        releaseWakeLock()
+        unregisterNetworkCallback()
+        releaseAllConnectionLocks()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
         stopSelf(startId)
@@ -304,17 +321,23 @@ class IrcConnectionService : Service() {
             eventBus.events.collect { event ->
                 val prefs = latestPrefs
                 when (event) {
-                    is IrcEvent.Connecting -> Log.i(
-                        TAG,
-                        "Connecting server=${event.serverId} host=${event.host}:${event.port} tls=${event.useTls}",
-                    )
-                    is IrcEvent.Connected -> Log.i(TAG, "TCP/TLS connected server=${event.serverId} (${event.serverName})")
+                    is IrcEvent.Connecting -> {
+                        Log.i(
+                            TAG,
+                            "Connecting server=${event.serverId} host=${event.host}:${event.port} tls=${event.useTls}",
+                        )
+                        acquireConnectionLocksForServer(event.serverId)
+                    }
+                    is IrcEvent.Connected -> {
+                        Log.i(TAG, "TCP/TLS connected server=${event.serverId} (${event.serverName})")
+                        acquireConnectionLocksForServer(event.serverId)
+                    }
                     is IrcEvent.Registered -> {
                         Log.i(
                             TAG,
                             "IRC registered server=${event.serverId} network=${event.networkName} nick=${event.currentNick}",
                         )
-                        releaseWakeLockIfNoPendingConnections()
+                        acquireConnectionLocksForServer(event.serverId)
                     }
                     is IrcEvent.Disconnected -> {
                         Log.w(
@@ -322,7 +345,7 @@ class IrcConnectionService : Service() {
                             "Disconnected server=${event.serverId} reason=${event.reason} willReconnect=${event.willReconnect}",
                         )
                         if (!event.willReconnect) {
-                            releaseWakeLockIfNoPendingConnections()
+                            releaseConnectionLocksForServer(event.serverId)
                         }
                     }
                     is IrcEvent.SystemNotice -> Log.i(TAG, "SystemNotice server=${event.serverId}: ${event.text}")
@@ -418,15 +441,23 @@ class IrcConnectionService : Service() {
         }
         if (!shouldNotify) return
 
+        val targetBuffer = if (isChannel) event.target else event.senderNick
         val title = if (isChannel) {
             "${event.senderNick} in ${event.target}"
         } else {
             "PM from ${event.senderNick}"
         }
+        val notifId = alertNotificationSeq.incrementAndGet()
+        val openBufferIntent = Intent(this, MainActivity::class.java).apply {
+            action = ACTION_OPEN_BUFFER
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_SERVER_ID, event.serverId)
+            putExtra(EXTRA_TARGET_BUFFER, targetBuffer)
+        }
         val openIntent = PendingIntent.getActivity(
             this,
-            alertNotificationSeq.get(),
-            Intent(this, MainActivity::class.java),
+            notifId,
+            openBufferIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val alert = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
@@ -440,7 +471,7 @@ class IrcConnectionService : Service() {
             .build()
 
         val nm = getSystemService(NotificationManager::class.java)
-        runCatching { nm.notify(alertNotificationSeq.incrementAndGet(), alert) }
+        runCatching { nm.notify(notifId, alert) }
     }
 
     private data class NotificationStatusModel(
@@ -475,6 +506,7 @@ class IrcConnectionService : Service() {
                 .distinctUntilChanged()
                 .collect { model ->
                     if (isStopping.get()) return@collect
+                    latestNotificationSummary = model.summary
                     val nm = getSystemService(NotificationManager::class.java)
                     foregroundNotificationPosts.incrementAndGet()
                     runCatching { nm.notify(NOTIFICATION_ID, buildNotification(model.summary)) }
@@ -482,71 +514,142 @@ class IrcConnectionService : Service() {
         }
     }
 
-    private fun registerNetworkHandoffCallback() {
-        val cm = getSystemService(ConnectivityManager::class.java) ?: return
-        connectivityManager = cm
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                val previous = lastActiveNetwork.getAndSet(network)
-                if (previous == null || previous == network) return
-                if (!latestPrefs.reconnectOnNetworkHandoff) return
-                if (!connectionManager.hasActiveClients()) return
-                // Default network handoff (e.g. Wi-Fi <-> 5G) detected: recover sockets immediately
-                Log.i(TAG, "Default network handoff ($previous -> $network); reconnecting IRC sockets")
-                acquireBriefWakeLock()
-                connectionManager.onNetworkChanged()
+    private fun ensureNetworkCallbackRegistered() {
+        synchronized(networkCallbackSync) {
+            if (networkCallback != null) return
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return
+            connectivityManager = cm
+            networkLostPending.set(false)
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val wasLost = networkLostPending.getAndSet(false)
+                    val previous = lastActiveNetwork.getAndSet(network)
+                    val networkChanged = wasLost || (previous != null && previous != network)
+                    if (!networkChanged) return
+                    if (!latestPrefs.reconnectOnNetworkHandoff) return
+                    if (!connectionManager.hasActiveClients()) return
+                    // Default network handoff or post-loss recovery (e.g., Wi-Fi <-> mobile data)
+                    Log.i(
+                        TAG,
+                        "Network handoff/recovery ($previous -> $network, wasLost=$wasLost); forcing IRC reconnect",
+                    )
+                    connectionManager.forceReconnectNow()
+                }
+
+                override fun onLost(network: Network) {
+                    if (!connectionManager.hasActiveClients()) return
+                    networkLostPending.set(true)
+                    Log.w(TAG, "Active network lost ($network); awaiting network recovery for immediate IRC reconnect")
+                }
             }
+            networkCallback = cb
+            runCatching { cm.registerDefaultNetworkCallback(cb) }
         }
-        networkCallback = cb
-        runCatching { cm.registerDefaultNetworkCallback(cb) }
     }
 
     private fun unregisterNetworkCallback() {
-        val cm = connectivityManager
-        val cb = networkCallback
-        if (cm != null && cb != null) {
-            runCatching { cm.unregisterNetworkCallback(cb) }
-        }
-        networkCallback = null
-        lastActiveNetwork.set(null)
-    }
-
-    private fun acquireBriefWakeLock(timeoutMs: Long = WAKELOCK_TIMEOUT_MS) {
-        synchronized(wakeLockLock) {
-            val wl = reconnectWakeLock ?: run {
-                val pm = getSystemService(PowerManager::class.java) ?: return
-                pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ViLLaiNmIRC::HandoffReconnect").apply {
-                    setReferenceCounted(false)
-                }.also { reconnectWakeLock = it }
+        synchronized(networkCallbackSync) {
+            val cm = connectivityManager
+            val cb = networkCallback
+            if (cm != null && cb != null) {
+                runCatching { cm.unregisterNetworkCallback(cb) }
             }
-            runCatching { wl.acquire(timeoutMs) }
+            networkCallback = null
+            lastActiveNetwork.set(null)
+            networkLostPending.set(false)
         }
     }
 
-    private fun releaseWakeLockIfNoPendingConnections() {
-        val hasPending = stateTracker.servers.value.values.any {
-            it.status == ConnectionStatus.CONNECTING || it.status == ConnectionStatus.CONNECTED
-        }
-        if (!hasPending) {
-            releaseWakeLock()
+    internal fun getNetworkCallbackForTest(): ConnectivityManager.NetworkCallback? =
+        synchronized(networkCallbackSync) { networkCallback }
+
+    /**
+     * Acquires reference-counted CPU partial wake lock and high-performance/low-latency Wi-Fi lock
+     * once per active server so OS Doze and background app switching never stall socket PING/PONG
+     * heartbeats or auto-reconnect backoff timers.
+     */
+    @SuppressLint("WakelockTimeout")
+    private fun acquireConnectionLocksForServer(serverId: Long) {
+        if (serverId <= 0L) return
+        ensureNetworkCallbackRegistered()
+        synchronized(connectionLockSync) {
+            if (!lockedServerIds.add(serverId)) return
+            val wl = connectionWakeLock ?: run {
+                val pm = getSystemService(PowerManager::class.java)
+                pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ViLLaiNmIRC::BackgroundConnection")?.apply {
+                    setReferenceCounted(true)
+                }.also { connectionWakeLock = it }
+            }
+            runCatching { wl?.acquire() }
+
+            val wifiLock = connectionWifiLock ?: run {
+                val wm = applicationContext.getSystemService(WifiManager::class.java)
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wm?.createWifiLock(mode, "ViLLaiNmIRC::BackgroundWifi")?.apply {
+                    setReferenceCounted(true)
+                }.also { connectionWifiLock = it }
+            }
+            runCatching { wifiLock?.acquire() }
         }
     }
 
-    private fun releaseWakeLock() {
-        synchronized(wakeLockLock) {
-            val wl = reconnectWakeLock ?: return
-            if (wl.isHeld) {
-                runCatching { wl.release() }
+    private fun releaseConnectionLocksForServer(serverId: Long) {
+        if (serverId <= 0L) return
+        val noActiveLockedServers: Boolean
+        synchronized(connectionLockSync) {
+            if (!lockedServerIds.remove(serverId)) return
+            connectionWakeLock?.let { wl ->
+                if (wl.isHeld) runCatching { wl.release() }
+            }
+            connectionWifiLock?.let { wfl ->
+                if (wfl.isHeld) runCatching { wfl.release() }
+            }
+            noActiveLockedServers = lockedServerIds.isEmpty()
+        }
+        if (noActiveLockedServers && !connectionManager.hasActiveClients()) {
+            unregisterNetworkCallback()
+        }
+    }
+
+    private fun releaseAllConnectionLocks() {
+        synchronized(connectionLockSync) {
+            val count = lockedServerIds.size
+            lockedServerIds.clear()
+            repeat(count) {
+                connectionWakeLock?.let { wl ->
+                    if (wl.isHeld) runCatching { wl.release() }
+                }
+                connectionWifiLock?.let { wfl ->
+                    if (wfl.isHeld) runCatching { wfl.release() }
+                }
+            }
+            while (connectionWakeLock?.isHeld == true) {
+                if (runCatching { connectionWakeLock?.release() }.isFailure) break
+            }
+            while (connectionWifiLock?.isHeld == true) {
+                if (runCatching { connectionWifiLock?.release() }.isFailure) break
             }
         }
     }
+
+    internal fun isConnectionWakeLockHeld(): Boolean =
+        synchronized(connectionLockSync) { connectionWakeLock?.isHeld == true }
+
+    internal fun isConnectionWifiLockHeld(): Boolean =
+        synchronized(connectionLockSync) { connectionWifiLock?.isHeld == true }
 
     private fun startForegroundCompat(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
             )
         } else {
             startForeground(NOTIFICATION_ID, notification)
@@ -574,10 +677,13 @@ class IrcConnectionService : Service() {
     }
 
     private fun buildNotification(statusText: String): Notification {
+        val openActivityIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
         val openIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            openActivityIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val reconnectIntent = PendingIntent.getForegroundService(
@@ -612,12 +718,13 @@ class IrcConnectionService : Service() {
         private const val CHANNEL_ID = "irc_connection_channel"
         private const val ALERT_CHANNEL_ID = "irc_alerts_channel"
         private const val NOTIFICATION_ID = 1001
-        private const val WAKELOCK_TIMEOUT_MS = 10_000L
         private const val DESTROY_DISCONNECT_TIMEOUT_MS = 1_000L
         const val ACTION_CONNECT = "com.villain.mirc.action.CONNECT"
         const val ACTION_DISCONNECT = "com.villain.mirc.action.DISCONNECT"
         const val ACTION_RECONNECT_ALL = "com.villain.mirc.action.RECONNECT_ALL"
+        const val ACTION_OPEN_BUFFER = "com.villain.mirc.action.OPEN_BUFFER"
         const val EXTRA_SERVER_ID = "extra_server_id"
+        const val EXTRA_TARGET_BUFFER = "extra_target_buffer"
 
         fun startConnect(context: Context, serverId: Long) {
             val intent = Intent(context, IrcConnectionService::class.java).apply {

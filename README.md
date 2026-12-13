@@ -28,14 +28,14 @@ Targeting **Android 17 (API 37)** (`minSdk = 27`, Android 9+), the app uses adap
 
 ```text
 ViLLaiN-irc/
-├── app/                # Application shell, Hilt DI, ForegroundService, adaptive Material 3 OLED UI
+├── app/                # Adaptive M3 OLED shell, modular state holders, @ApplicationScope LiveBufferStore, ForegroundService, Hilt DI
 ├── core/
-│   ├── irc/            # Ktor TCP/TLS sockets, IRCv3 CAP/SASL, IAL/IBL tracker, flood pacer, DCC
+│   ├── irc/            # Ktor TCP/TLS sockets (SO_KEEPALIVE/TCP_NODELAY), IRCv3 CAP/SASL, 45s/20s keepalive watchdog, IAL/IBL, DCC
 │   ├── formatting/     # mIRC control-code renderer (Ctrl+K 0–99, Hex, B/U/I/R/O) & Auto-Color engine
 │   ├── scripting/      # Native Kotlin defense suite, slash-aliases & .mrc/.ini/.spo runtime interpreter
-│   └── storage/        # Room SQLite + FTS, 300ms batched logger, DataStore, Keystore vault, SAF importer
+│   └── storage/        # Room v4 SQLite + stripped FTS4, event-driven batched logger & retention pruning, DataStore, Keystore vault, SAF
 └── feature/
-    ├── chat/           # Swipeable buffer tabs, unread markers, role-aware Nick/Channel sheets, FTS search
+    ├── chat/           # Swipeable buffers, right-side IME-aware Nicklist drawer, unread badges, role-aware Nick/Channel sheets, FTS search
     └── defense/        # Live @UDS_Radar threat dashboard, module toggles & active timed-ban manager
 ```
 
@@ -43,11 +43,13 @@ ViLLaiN-irc/
 
 ## Key Features
 
-- **Full IRCv3 & Persistent Background Engine:**
-  - Pure-Kotlin Ktor TCP/TLS sockets with IRCv3 `CAP LS 302`, **SASL PLAIN**, Keystore-backed NickServ Auto-ID, automatic `WHO` (IAL) and `MODE +b` (IBL) syncing, and token-bucket anti-flood pacing.
-  - Sticky Android `ForegroundService` (`remoteMessaging`) with `ConnectivityManager` Wi-Fi ↔ 5G handoff recovery, exponential backoff reconnect, and a 60-second `PING`/`PONG` lag watchdog.
-- **Role-Aware Channel & Nick Action Sheets:**
-  - Context-sensitive Material 3 action sheets dynamically adapting across **Regular User**, **Channel OP (`%` / `@` / `&` / `~`)**, and **IRCop / Network Admin** privilege tiers (`WHOIS`, `Query`, `Op/Deop`, `Kick`, `Ban`, `Kick+Ban`, `Lockdown`, and Oper controls).
+- **Full IRCv3 & Doze-Proof Persistent Background Engine:**
+  - Pure-Kotlin Ktor TCP/TLS sockets (`SO_KEEPALIVE` + `TCP_NODELAY`) with multi-line IRCv3 `CAP LS 302`, 400-byte chunked **SASL PLAIN**, 512-byte RFC line splitting, Keystore-backed NickServ Auto-ID, silent post-`JOIN` `WHO` (IAL) / `MODE +b` (IBL) syncing, and token-bucket anti-flood pacing.
+  - Sticky Android `ForegroundService` (`remoteMessaging|dataSync`) with reference-counted `PARTIAL_WAKE_LOCK` + `WifiLock` per active server, `ConnectivityManager.NetworkCallback` Wi-Fi ↔ 5G handover recovery (`onLost` → `onAvailable`), 45-second idle `PING :keepalive` / 20-second stalled-socket watchdog, and one-tap battery optimization exemption.
+- **Modular UI State, Drawer Context Menus & Right-Side Nicklist:**
+  - `@ApplicationScope` singleton `LiveBufferStore` preserves active channel & PM history across app switches, notification taps (`singleTop` + `onNewIntent`), and Room v4 backfill, backed by modular state holders and leaf `collectAsStateWithLifecycle()` hosts.
+  - Left-drawer long-press context menus (`Whois`, `Ignore / Defense`, `Clear Buffer Logs`, `Close PM`, `Part & Close Channel`, `Reconnect / Disconnect`, `Remove Server`), unread PM counter badges + tappable in-channel notices, IME viewport-shrink auto-scroll, and a persistent right-side slide-in `ChannelNicklistPanel` with nick filtering and `imePadding()`.
+  - Role-aware Material 3 action sheets dynamically adapting across **Regular User**, **Channel OP (`%` / `@` / `&` / `~`)**, and **IRCop / Network Admin** privilege tiers (`WHOIS`, `Query`, `Op/Deop`, `Kick`, `Ban`, `Kick+Ban`, `Lockdown`, and Oper controls).
 - **ViLLaiN Auto-Color Engine & Macro Studio:**
   - Complete mIRC formatting renderer (`Ctrl+K` 99-color palette, `0x04` 6-digit Hex RGB, Bold, Italic, Underline, Strikethrough, Reverse, Reset).
   - **90+ decorative presets**, normal color/affix builder, nick auto-wrappers, and emotion shortcuts.
@@ -55,11 +57,11 @@ ViLLaiN-irc/
   - Storage Access Framework (SAF) importer for `.mrc`, `.ini`, `.spo`, `servers.ini`, `control.ini`, `users.ini`, `whitelist.txt`, `badnick.txt`, `banpatterns.txt`, and `kick_msgs.txt`.
   - Hardware-backed **Android Keystore (`EncryptedSharedPreferences`)** credential vault — legacy plaintext credentials are never imported or bundled.
 - **`@UDS_Radar` Active Defense & Timed Ban Suite:**
-  - Sliding-window flood, repeat spam, CTCP flood, join/part cycle, invite/ad link blocker, and Bangla/English leetspeak profanity normalizer with deterministic `0–100` heuristic threat scoring.
+  - Sliding-window flood, repeat spam, CTCP flood, join/part cycle, invite/ad link blocker, and Bangla/English leetspeak profanity normalizer with deterministic `0–100` heuristic threat scoring and bounded TTL/capacity caches.
   - 8-hex hostmask token banning, Bad Nick Join Kicker, PM Spam Auto-Ban, Clone Scanner (`/clonescan`, `/clonekill`), Auto-Op, Nick Mimic, and coroutine-scheduled auto-unban watchdog.
-- **Zero-Lag Logging & Passive/Reverse DCC:**
-  - Incoming messages buffer through a Kotlin `Channel` and batch-insert into Room SQLite + FTS every `300ms` (or `50` messages) on `Dispatchers.IO`, with 1-tap SAF daily `.log` export.
-  - Outbound **DCC GET** and CGNAT-safe **Passive/Reverse DCC SEND** saving via Android `MediaStore` (`Downloads/ViLLaiN-mIRC/`) with `mirc.ini`'s dangerous-extension blocklist enforced.
+- **Zero-Lag Room v4 Logging & Passive/Reverse DCC:**
+  - Event-driven batched logger writing to Room v4 SQLite + stripped-text FTS4 with automatic 30-day / 50k-row retention pruning and 1-tap SAF daily `.log` export.
+  - Outbound **DCC GET** and CGNAT-safe **Passive/Reverse DCC SEND** with private/loopback SSRF filtering, idle I/O timeouts, upload ACK draining, and `MediaStore` (`Downloads/ViLLaiN-mIRC/`) storage enforcing `mirc.ini`'s dangerous-extension blocklist.
 
 ---
 

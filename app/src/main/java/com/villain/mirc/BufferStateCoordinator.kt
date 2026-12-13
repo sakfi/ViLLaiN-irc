@@ -43,7 +43,8 @@ internal class BufferStateCoordinator(
     initialLocalMsgId: Long = System.currentTimeMillis() * 1000L,
 ) {
     private val localMsgId = AtomicLong(initialLocalMsgId)
-    private val hydratedPmBuffers: MutableSet<BufferKey> = Collections.synchronizedSet(mutableSetOf())
+    private val hydratedBuffers: MutableSet<BufferKey> = Collections.synchronizedSet(mutableSetOf())
+    private val clearedAtMillis: MutableMap<BufferKey, Long> = Collections.synchronizedMap(mutableMapOf())
 
     private val _buffersByServer = MutableStateFlow<Map<Long, List<BufferTabItem>>>(emptyMap())
     val buffersByServer: StateFlow<Map<Long, List<BufferTabItem>>> = _buffersByServer.asStateFlow()
@@ -68,9 +69,25 @@ internal class BufferStateCoordinator(
 
     fun tabsFor(serverId: Long): List<BufferTabItem> = _buffersByServer.value[serverId].orEmpty()
 
+    fun isExplicitlyCleared(serverId: Long, bufferName: String): Boolean {
+        if (bufferName.isBlank()) return false
+        return BufferKey.of(serverId, bufferName) in clearedAtMillis
+    }
+
+    /**
+     * Returns `true` when any non-status buffer (channel or PM/query) has not yet been hydrated
+     * from Room or has an empty in-memory feed without having been explicitly cleared by the user.
+     */
+    fun shouldHydrateBuffer(serverId: Long, bufferName: String): Boolean {
+        if (bufferName.isBlank()) return false
+        val key = BufferKey.of(serverId, bufferName)
+        if (key in clearedAtMillis) return false
+        return key !in hydratedBuffers || messagesFor(serverId, bufferName).isEmpty()
+    }
+
     fun shouldHydratePm(serverId: Long, bufferName: String): Boolean {
         if (!BufferKey.isPm(bufferName)) return false
-        return BufferKey.of(serverId, bufferName) !in hydratedPmBuffers
+        return shouldHydrateBuffer(serverId, bufferName)
     }
 
     fun resolveCanonicalName(serverId: Long, name: String): String {
@@ -255,7 +272,8 @@ internal class BufferStateCoordinator(
 
     /**
      * Merges persisted Room messages (returned newest-first from DAO) with live in-memory messages
-     * for a PM/query buffer, deduplicating overlapping entries and preserving chronological order.
+     * for any buffer (channel or PM/query), deduplicating overlapping entries and preserving
+     * chronological order without overwriting live lines.
      */
     fun mergePersistedHistory(
         serverId: Long,
@@ -266,12 +284,20 @@ internal class BufferStateCoordinator(
         val canonical = resolveCanonicalName(serverId, bufferName)
         val normKey = BufferKey.normalize(canonical)
         val bufKey = BufferKey(serverId, normKey)
-        hydratedPmBuffers.add(bufKey)
+        hydratedBuffers.add(bufKey)
 
         if (persistedNewestFirst.isEmpty()) return
 
+        val cutoff = clearedAtMillis[bufKey]
+        val eligible = if (cutoff != null) {
+            persistedNewestFirst.filter { it.timestampMillis > cutoff }
+        } else {
+            persistedNewestFirst
+        }
+        if (eligible.isEmpty()) return
+
         val clampedMax = maxLines.coerceIn(100, 5000)
-        val persistedItems = persistedNewestFirst.asReversed().map { entity ->
+        val persistedItems = eligible.asReversed().map { entity ->
             ChatLineItem(
                 id = -entity.id,
                 bufferName = canonical,
@@ -303,7 +329,8 @@ internal class BufferStateCoordinator(
     fun removeBuffer(serverId: Long, name: String) {
         val normKey = BufferKey.normalize(name)
         val bufKey = BufferKey(serverId, normKey)
-        hydratedPmBuffers.remove(bufKey)
+        hydratedBuffers.remove(bufKey)
+        clearedAtMillis.remove(bufKey)
         _unreadCounts.update { it - bufKey }
         val remaining = _buffersByServer.value[serverId].orEmpty()
             .filterNot { it.name.equals(name, ignoreCase = true) }
@@ -319,7 +346,8 @@ internal class BufferStateCoordinator(
     fun closePmBuffer(serverId: Long, nick: String) {
         val normKey = BufferKey.normalize(nick)
         val bufKey = BufferKey(serverId, normKey)
-        hydratedPmBuffers.remove(bufKey)
+        hydratedBuffers.remove(bufKey)
+        clearedAtMillis.remove(bufKey)
         _unreadCounts.update { it - bufKey }
         _messagesByServerAndBuffer.update { outer ->
             val serverMap = outer[serverId].orEmpty()
@@ -338,8 +366,9 @@ internal class BufferStateCoordinator(
     fun clearBufferLogs(serverId: Long, bufferName: String) {
         val normKey = BufferKey.normalize(bufferName)
         val bufKey = BufferKey(serverId, normKey)
-        if (BufferKey.isPm(bufferName)) {
-            hydratedPmBuffers.add(bufKey)
+        if (bufferName.isNotBlank()) {
+            hydratedBuffers.add(bufKey)
+            clearedAtMillis[bufKey] = System.currentTimeMillis()
         }
         _unreadCounts.update { it - bufKey }
         _messagesByServerAndBuffer.update { outer ->
@@ -357,7 +386,8 @@ internal class BufferStateCoordinator(
     }
 
     fun clearAllMessages() {
-        hydratedPmBuffers.clear()
+        hydratedBuffers.clear()
+        clearedAtMillis.clear()
         _messagesByServerAndBuffer.value = emptyMap()
         _unreadCounts.value = emptyMap()
         _buffersByServer.update { map ->
@@ -372,6 +402,8 @@ internal class BufferStateCoordinator(
         _buffersByServer.update { it + (serverId to remaining) }
         if (removedChannels.isNotEmpty()) {
             val keysToRemove = removedChannels.map { BufferKey.of(serverId, it.name) }.toSet()
+            hydratedBuffers.removeAll(keysToRemove)
+            keysToRemove.forEach { clearedAtMillis.remove(it) }
             _unreadCounts.update { it - keysToRemove }
         }
         val active = _activeBufferByServer.value[serverId].orEmpty()
@@ -393,7 +425,8 @@ internal class BufferStateCoordinator(
         val pmKeys = removedPms.map { BufferKey.of(serverId, it.name) }.toSet()
         val pmNormNames = removedPms.map { BufferKey.normalize(it.name) }.toSet()
 
-        hydratedPmBuffers.removeAll { it.serverId == serverId }
+        hydratedBuffers.removeAll(pmKeys)
+        pmKeys.forEach { clearedAtMillis.remove(it) }
         if (pmKeys.isNotEmpty()) {
             _unreadCounts.update { it - pmKeys }
         }

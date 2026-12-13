@@ -1,7 +1,10 @@
 package com.villain.mirc.service
 
+import android.Manifest
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Intent
+import android.net.ConnectivityManager
 import android.os.Looper
 import com.villain.mirc.core.irc.IrcEvent
 import com.villain.mirc.core.irc.state.ConnectionStatus
@@ -192,6 +195,226 @@ class IrcConnectionServiceLifecycleTest {
             waitUntil { service.foregroundNotificationPosts.get() == postsAfterRegister + 1 }
         } finally {
             service.connectionManager.setSessionRunnerForTesting(null)
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun backgroundLocks_heldAcrossConnectedAndReconnectBackoff_andReleasedOnIntentionalDisconnect() {
+        val controller = Robolectric.buildService(IrcConnectionService::class.java).create()
+        val service = controller.get()
+        val serverId = 9002L
+
+        try {
+            runBlocking {
+                service.eventBus.emit(
+                    IrcEvent.Connecting(
+                        serverId = serverId,
+                        host = "irc.bdchat.example",
+                        port = 6697,
+                        useTls = true,
+                    )
+                )
+            }
+            waitUntil { service.isConnectionWakeLockHeld() && service.isConnectionWifiLockHeld() }
+
+            runBlocking {
+                service.eventBus.emit(
+                    IrcEvent.Registered(
+                        serverId = serverId,
+                        networkName = "BDCHAT",
+                        currentNick = "Vill_User",
+                    )
+                )
+            }
+            Thread.sleep(100L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("WakeLock must remain held while connected", service.isConnectionWakeLockHeld())
+            assertTrue("WifiLock must remain held while connected", service.isConnectionWifiLockHeld())
+
+            // Unexpected disconnect with auto-reconnect pending keeps both locks held across backoff
+            runBlocking {
+                service.eventBus.emit(
+                    IrcEvent.Disconnected(
+                        serverId = serverId,
+                        reason = "Socket timeout",
+                        willReconnect = true,
+                        userInitiated = false,
+                    )
+                )
+            }
+            Thread.sleep(100L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("WakeLock must remain held during reconnect backoff", service.isConnectionWakeLockHeld())
+            assertTrue("WifiLock must remain held during reconnect backoff", service.isConnectionWifiLockHeld())
+
+            // Intentional disconnect (willReconnect = false) releases both locks cleanly
+            runBlocking {
+                service.eventBus.emit(
+                    IrcEvent.Disconnected(
+                        serverId = serverId,
+                        reason = "User requested quit",
+                        willReconnect = false,
+                        userInitiated = true,
+                    )
+                )
+            }
+            waitUntil { !service.isConnectionWakeLockHeld() && !service.isConnectionWifiLockHeld() }
+        } finally {
+            service.connectionManager.setSessionRunnerForTesting(null)
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun backgroundService_accumulatesBangladeshMessages_andNotificationCarriesTargetExtras() {
+        val controller = Robolectric.buildService(IrcConnectionService::class.java).create()
+        val service = controller.get()
+        val serverId = 9003L
+
+        try {
+            Shadows.shadowOf(service.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            runBlocking {
+                service.appPreferences.setNotificationsEnabled(true)
+                service.appPreferences.setNotifyOnPrivateMessages(true)
+                service.appPreferences.setDoNotDisturb(false)
+            }
+            service.stateTracker.updateStatus(
+                serverId = serverId,
+                status = ConnectionStatus.REGISTERED,
+                networkName = "BDCHAT",
+                nick = "Vill_User",
+            )
+            Thread.sleep(100L)
+
+            runBlocking {
+                service.eventBus.emit(
+                    IrcEvent.Join(
+                        serverId = serverId,
+                        channel = "#bangladesh",
+                        nick = "Vill_User",
+                        host = "villain@bd.net",
+                    )
+                )
+                service.eventBus.emit(
+                    IrcEvent.PrivMsg(
+                        serverId = serverId,
+                        target = "#bangladesh",
+                        senderNick = "Rahim",
+                        senderHost = "rahim@bd.net",
+                        message = "Message while app is backgrounded",
+                    )
+                )
+                service.eventBus.emit(
+                    IrcEvent.PrivMsg(
+                        serverId = serverId,
+                        target = "Vill_User",
+                        senderNick = "DhakaBoy",
+                        senderHost = "dhaka@bd.net",
+                        message = "Hey check PM",
+                    )
+                )
+            }
+
+            waitUntil {
+                service.liveBufferStore.messagesFor(serverId, "#bangladesh")
+                    .any { it.content == "Message while app is backgrounded" }
+            }
+
+            val nm = service.getSystemService(NotificationManager::class.java)
+            val shadowNm = Shadows.shadowOf(nm)
+            waitUntil {
+                shadowNm.allNotifications.any { notif ->
+                    val pi = notif.contentIntent ?: return@any false
+                    val savedIntent = Shadows.shadowOf(pi).savedIntent
+                    savedIntent.action == IrcConnectionService.ACTION_OPEN_BUFFER &&
+                        savedIntent.getLongExtra(IrcConnectionService.EXTRA_SERVER_ID, -1L) == serverId &&
+                        savedIntent.getStringExtra(IrcConnectionService.EXTRA_TARGET_BUFFER) == "DhakaBoy"
+                }
+            }
+        } finally {
+            service.connectionManager.setSessionRunnerForTesting(null)
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun networkCallback_onLostFollowedByOnAvailable_triggersImmediateForceReconnect() {
+        val controller = Robolectric.buildService(IrcConnectionService::class.java).create()
+        val service = controller.get()
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+
+        try {
+            service.connectionManager.setSessionRunnerForTesting { _, _, _ ->
+                val attempt = attempts.incrementAndGet()
+                if (attempt == 1) {
+                    // Simulate a dropped connection so the client enters a long 60s reconnect backoff
+                    com.villain.mirc.core.irc.client.IrcConnectionClient.SessionAttemptOutcome(
+                        registered = false,
+                        error = java.io.IOException("Simulated network drop"),
+                    )
+                } else {
+                    awaitCancellation()
+                }
+            }
+
+            val serverId = runBlocking {
+                service.connectionManager.disconnectAll()
+                service.appPreferences.setReconnectOnNetworkHandoff(true)
+                service.appPreferences.setAutoReconnect(enabled = true, delaySec = 60)
+                service.serverDao.insert(
+                    ServerEntity(
+                        name = "HandoffNet",
+                        network = "HandoffNet",
+                        host = "irc.handoff.invalid",
+                        port = 6697,
+                        useTls = true,
+                        nick = "Vill_User",
+                        altNick = "Vill_User_",
+                        ident = "villain",
+                        realName = "ViLLaiN",
+                    )
+                )
+            }
+
+            val connectIntent = Intent(service, IrcConnectionService::class.java).apply {
+                action = IrcConnectionService.ACTION_CONNECT
+                putExtra(IrcConnectionService.EXTRA_SERVER_ID, serverId)
+            }
+            service.onStartCommand(connectIntent, 0, 401)
+            waitUntil { attempts.get() == 1 && service.getNetworkCallbackForTest() != null }
+            // Give the client a moment to settle into its 60s reconnect backoff
+            Thread.sleep(150L)
+            assertEquals(1, attempts.get())
+
+            val cb = service.getNetworkCallbackForTest()!!
+            val cm = service.getSystemService(ConnectivityManager::class.java)
+            val activeNetwork = cm?.activeNetwork
+            if (activeNetwork != null) {
+                // Initial bind should not spuriously wake reconnect
+                cb.onAvailable(activeNetwork)
+                Thread.sleep(100L)
+                assertEquals(1, attempts.get())
+
+                // Simulate network loss followed by recovery (e.g. Wi-Fi <-> cellular handover)
+                cb.onLost(activeNetwork)
+                cb.onAvailable(activeNetwork)
+
+                // Client must wake from 60s backoff immediately and start attempt #2
+                waitUntil(timeoutMs = 3_000L) { attempts.get() >= 2 }
+                assertTrue(service.connectionManager.hasActiveClients())
+            }
+
+            // Intentional disconnect unregisters the active-server NetworkCallback cleanly
+            val disconnectIntent = Intent(service, IrcConnectionService::class.java).apply {
+                action = IrcConnectionService.ACTION_DISCONNECT
+                putExtra(IrcConnectionService.EXTRA_SERVER_ID, serverId)
+            }
+            service.onStartCommand(disconnectIntent, 0, 402)
+            waitUntil { service.getNetworkCallbackForTest() == null }
+        } finally {
+            service.connectionManager.setSessionRunnerForTesting(null)
+            runBlocking { service.connectionManager.disconnectAll() }
             controller.destroy()
         }
     }

@@ -128,7 +128,7 @@ class IrcConnectionManagerTest {
         val stateTracker = IrcStateTracker()
         val manager = IrcConnectionManager(eventBus, stateTracker)
 
-        val disconnects = java.util.Collections.synchronizedList(mutableListOf<com.villain.mirc.core.irc.IrcEvent.Disconnected>())
+        val disconnects = java.util.concurrent.CopyOnWriteArrayList<com.villain.mirc.core.irc.IrcEvent.Disconnected>()
         val collectJob = launch(Dispatchers.Default) {
             eventBus.events.collect { ev ->
                 if (ev is com.villain.mirc.core.irc.IrcEvent.Disconnected) {

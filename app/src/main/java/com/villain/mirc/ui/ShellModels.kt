@@ -41,6 +41,7 @@ data class ShellUiState(
     val activePort: Int? = null,
     val endpointLabel: String = "IRC",
     val batteryOptimizationIgnored: Boolean = true,
+    val isNicklistOpen: Boolean = false,
 ) {
     val isSelectedConnected: Boolean
         get() = selectedStatus == ConnectionStatus.REGISTERED || selectedStatus == ConnectionStatus.CONNECTED
@@ -59,6 +60,7 @@ data class ShellActions(
     val onDisconnectServer: (Long) -> Unit,
     val onReconnectServer: (Long) -> Unit,
     val onSelectBuffer: (String) -> Unit,
+    val onSetNicklistOpen: (Boolean) -> Unit = {},
     val onClosePmBuffer: (String) -> Unit,
     val onPartAndCloseChannel: (String) -> Unit,
     val onClearBufferLogs: (String) -> Unit,
@@ -109,6 +111,7 @@ class ShellStateSources(
     val activeBuffer: StateFlow<String>,
     val buffers: StateFlow<List<BufferTabItem>>,
     val messagesByBuffer: StateFlow<Map<String, List<ChatLineItem>>>,
+    val isNicklistOpen: StateFlow<Boolean>,
     val searchResults: StateFlow<List<ChatLineItem>>,
     val exportStatus: StateFlow<String?>,
     val udsConfig: StateFlow<UdsConfig>,
@@ -142,6 +145,7 @@ class ShellStateSources(
         activeBuffer = chatBuffers.activeBuffer,
         buffers = chatBuffers.buffers,
         messagesByBuffer = chatBuffers.messagesByBuffer,
+        isNicklistOpen = chatBuffers.isNicklistOpen,
         searchResults = chatBuffers.searchResults,
         exportStatus = chatBuffers.exportStatus,
         udsConfig = scriptingAndDefense.udsConfig,

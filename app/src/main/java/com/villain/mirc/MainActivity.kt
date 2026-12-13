@@ -16,17 +16,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.villain.mirc.core.storage.prefs.AppThemeMode
+import com.villain.mirc.service.IrcConnectionService
 import com.villain.mirc.ui.SettingsCallbacks
 import com.villain.mirc.ui.ShellActions
 import com.villain.mirc.ui.ShellStateSources
@@ -39,12 +41,18 @@ import kotlinx.coroutines.flow.map
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    internal val mainViewModel: MainViewModel by viewModels()
+    private val notificationOpenSignal = mutableIntStateOf(0)
+
     @SuppressLint("BatteryLife")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            handleNavigationIntent(intent)
+        }
         setContent {
-            val viewModel: MainViewModel = hiltViewModel()
+            val viewModel = mainViewModel
 
             // Collect ONLY window-level preferences at the Activity root so routine IRC events,
             // lag pings, IAL updates, radar ticks, and DCC progress never recompose the root tree.
@@ -138,6 +146,7 @@ class MainActivity : ComponentActivity() {
 
             LifecycleResumeEffect(Unit) {
                 batteryOptimizationIgnored = viewModel.isBatteryOptimizationIgnored()
+                viewModel.hydrateActiveBufferIfNeeded()
                 val pendingUri = pendingInstallApkUri
                 if (pendingUri != null && viewModel.canRequestPackageInstalls()) {
                     pendingInstallApkUri = null
@@ -186,10 +195,15 @@ class MainActivity : ComponentActivity() {
 
             val requestBatteryExemption: () -> Unit = remember {
                 {
-                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                         data = "package:$packageName".toUri()
                     }
-                    runCatching { startActivity(intent) }
+                    val launched = runCatching { startActivity(directIntent) }.isSuccess
+                    if (!launched) {
+                        runCatching {
+                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }
+                    }
                 }
             }
 
@@ -307,6 +321,7 @@ class MainActivity : ComponentActivity() {
                     onDisconnectServer = viewModel::disconnectServer,
                     onReconnectServer = viewModel::reconnectServer,
                     onSelectBuffer = { buf -> viewModel.selectBuffer(buf) },
+                    onSetNicklistOpen = viewModel::setNicklistOpen,
                     onClosePmBuffer = { nick -> viewModel.closePmBuffer(nick) },
                     onPartAndCloseChannel = { chan -> viewModel.partAndCloseChannel(chan) },
                     onClearBufferLogs = { buf -> viewModel.clearBufferLogs(buf) },
@@ -356,8 +371,30 @@ class MainActivity : ComponentActivity() {
                     stateSources = stateSources,
                     batteryOptimizationIgnored = batteryOptimizationIgnored,
                     actions = shellActions,
+                    notificationOpenSignal = notificationOpenSignal.intValue,
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNavigationIntent(intent)
+    }
+
+    internal fun handleNavigationIntent(intent: Intent?) {
+        if (intent == null) return
+        val targetBuffer = intent.getStringExtra(IrcConnectionService.EXTRA_TARGET_BUFFER)?.trim().orEmpty()
+        val isOpenBufferAction = intent.action == IrcConnectionService.ACTION_OPEN_BUFFER
+        if (!isOpenBufferAction && targetBuffer.isEmpty()) return
+        val serverId = intent.getLongExtra(IrcConnectionService.EXTRA_SERVER_ID, -1L)
+        if (targetBuffer.isNotEmpty()) {
+            mainViewModel.openBufferFromNotification(serverId, targetBuffer)
+            notificationOpenSignal.intValue += 1
+        } else if (serverId > 0L) {
+            mainViewModel.selectServer(serverId)
+            notificationOpenSignal.intValue += 1
         }
     }
 }

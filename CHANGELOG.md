@@ -2,6 +2,21 @@
 
 All notable changes to **ViLLaiN Irc Android** are documented in this file.
 
+## [v1.2.2] - 2026-12-13
+
+### Added
+- **Background Connection & Socket Resilience:**
+  - Enabled TCP `SO_KEEPALIVE` and `TCP_NODELAY` on raw sockets before optional TLS wrapping (`IrcConnectionClient.kt`).
+  - Added a 45-second idle `PING :keepalive` probe with a 20-second stalled-socket watchdog (`runKeepaliveWatchdog`) that closes half-open sockets and reconnects immediately.
+  - Upgraded `ConnectivityManager.NetworkCallback` handover recovery (`onLost` → `onAvailable` and default network handle changes) across `IrcConnectionService` and `IrcConnectionManager`.
+  - Added reference-counted `PARTIAL_WAKE_LOCK` and `WifiLock` per active server, `remoteMessaging|dataSync` foreground service declarations, and a top-bar + Settings one-tap **"Disable Battery Optimization"** prompt.
+- **Right-Side Persistent Channel Nicklist Panel:** Replaced the bottom-sheet channel nicklist with an in-window right-anchored slide-in drawer (`ChannelNicklistPanel`) featuring built-in nick filtering, outside-scrim and back-gesture dismissal, and `imePadding()` so it stays open and properly sized above the soft keyboard while keeping `NickActionSheet` separate.
+
+### Fixed
+- **Channel History Preservation Across App Switches & Notification Taps:** Moved live buffer state into `@ApplicationScope` singleton `LiveBufferStore`, added `singleTop` + `onNewIntent` buffer routing (`openBufferFromNotification`) so tapping a PM notification keeps active channel state intact, and extended Room history backfill (`hydrateBufferFromRoomSuspend`) to all channel and PM buffers on switch/resume.
+
+---
+
 ## [v1.2.1] - 2026-12-08
 
 ### Fixed

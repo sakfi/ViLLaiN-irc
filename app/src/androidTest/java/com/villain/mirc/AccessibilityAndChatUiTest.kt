@@ -1,12 +1,17 @@
 package com.villain.mirc
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextRange
@@ -15,6 +20,8 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -22,28 +29,38 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.villain.mirc.core.irc.state.ChannelRank
 import com.villain.mirc.feature.chat.BufferTabItem
+import com.villain.mirc.feature.chat.ChannelNicklistPanel
 import com.villain.mirc.feature.chat.ChatDisplaySettings
 import com.villain.mirc.feature.chat.ChatLineItem
 import com.villain.mirc.feature.chat.ChatWorkspace
+import com.villain.mirc.feature.chat.NICKLIST_DRAWER_PANEL_TAG
+import com.villain.mirc.feature.chat.NICKLIST_DRAWER_SCRIM_TAG
 import com.villain.mirc.feature.chat.NickAction
 import com.villain.mirc.feature.chat.NickActionContext
 import com.villain.mirc.feature.chat.NickActionPayload
 import com.villain.mirc.feature.chat.NickActionSheet
+import com.villain.mirc.feature.chat.RightSideNicklistDrawer
 import com.villain.mirc.ui.settings.SettingSwitchRow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.math.abs
 
 @RunWith(AndroidJUnit4::class)
 class AccessibilityAndChatUiTest {
@@ -242,6 +259,184 @@ class AccessibilityAndChatUiTest {
         assertEquals(
             "Woods_ yo",
             inputField.fetchSemanticsNode().config[SemanticsProperties.EditableText].text,
+        )
+    }
+
+    @Test
+    fun rightSideNicklistDrawer_anchorsToRightEdge_notBottomSheet_andDismissesOnScrimTap() {
+        var isNicklistOpen by mutableStateOf(false)
+        var clickedNick: String? = null
+        val nicks = listOf("@Woods_", "+Alice", "Bob")
+
+        composeRule.setContent {
+            MaterialTheme {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("root_shell_container"),
+                ) {
+                    ChatWorkspace(
+                        buffers = listOf(BufferTabItem(name = "#bangladesh")),
+                        activeBufferName = "#bangladesh",
+                        messagesByBuffer = emptyMap(),
+                        showUnreadMarker = false,
+                        onSendInput = { _, _ -> },
+                        onNickClicked = {},
+                        displaySettings = ChatDisplaySettings(
+                            showUnreadMarker = false,
+                            currentNick = "ViLLaiN",
+                            activeNicks = nicks,
+                        ),
+                        isConnected = true,
+                        selectedNetworkName = "BDCHAT",
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    RightSideNicklistDrawer(
+                        visible = isNicklistOpen,
+                        onDismiss = { isNicklistOpen = false },
+                    ) {
+                        ChannelNicklistPanel(
+                            nicks = nicks,
+                            channelName = "#bangladesh",
+                            onNickClick = { clickedNick = it },
+                            onClose = { isNicklistOpen = false },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Closed initially
+        composeRule.onAllNodesWithTag(NICKLIST_DRAWER_PANEL_TAG).assertCountEquals(0)
+
+        // Open right-side nicklist panel
+        composeRule.runOnIdle { isNicklistOpen = true }
+        composeRule.waitForIdle()
+
+        val panelNode = composeRule.onNodeWithTag(NICKLIST_DRAWER_PANEL_TAG)
+        panelNode.assertIsDisplayed()
+        // Must render in-window (not a modal dialog / bottom sheet)
+        composeRule.onAllNodes(isDialog()).assertCountEquals(0)
+
+        val rootBounds = composeRule.onNodeWithTag("root_shell_container").getUnclippedBoundsInRoot()
+        val panelBounds = panelNode.getUnclippedBoundsInRoot()
+
+        // Flush with right edge (Alignment.CenterEnd) and narrower than full width
+        assertTrue(
+            "Expected nicklist panel right edge (${panelBounds.right}) to align with root right edge (${rootBounds.right})",
+            abs(panelBounds.right.value - rootBounds.right.value) <= 2f,
+        )
+        assertTrue(
+            "Expected right-anchored drawer (left=${panelBounds.left} > rootLeft=${rootBounds.left})",
+            panelBounds.left > rootBounds.left,
+        )
+        assertTrue(
+            "Expected full-height side panel rather than bottom sheet (panelHeight=${panelBounds.height}, rootHeight=${rootBounds.height})",
+            panelBounds.height >= rootBounds.height * 0.7f,
+        )
+
+        // Tapping a nick invokes callback without auto-dismissing the right-side drawer
+        composeRule.onNode(hasText("@Woods_") and hasClickAction()).performClick()
+        composeRule.waitForIdle()
+        assertEquals("@Woods_", clickedNick)
+        assertTrue(isNicklistOpen)
+        panelNode.assertIsDisplayed()
+
+        // Tapping the scrim on the left chat area dismisses the drawer cleanly
+        composeRule.onNodeWithTag(NICKLIST_DRAWER_SCRIM_TAG).performTouchInput {
+            click(Offset(x = left + 16f, y = centerY))
+        }
+        composeRule.waitForIdle()
+        assertFalse(isNicklistOpen)
+        composeRule.onAllNodesWithTag(NICKLIST_DRAWER_PANEL_TAG).assertCountEquals(0)
+    }
+
+    @Test
+    fun rightSideNicklistDrawer_staysOpenAndResizesAboveImeInsets_whenKeyboardHeightChanges() {
+        var isNicklistOpen by mutableStateOf(true)
+        var simulatedImeBottom by mutableStateOf(0.dp)
+        val nicks = listOf("@Woods_", "+Alice", "Bob", "Karim", "Rahim")
+
+        composeRule.setContent {
+            MaterialTheme {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("root_ime_container"),
+                ) {
+                    ChatWorkspace(
+                        buffers = listOf(BufferTabItem(name = "#bangladesh")),
+                        activeBufferName = "#bangladesh",
+                        messagesByBuffer = emptyMap(),
+                        showUnreadMarker = false,
+                        onSendInput = { _, _ -> },
+                        onNickClicked = {},
+                        displaySettings = ChatDisplaySettings(
+                            showUnreadMarker = false,
+                            currentNick = "ViLLaiN",
+                            activeNicks = nicks,
+                        ),
+                        isConnected = true,
+                        selectedNetworkName = "BDCHAT",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets(bottom = simulatedImeBottom)),
+                    )
+                    RightSideNicklistDrawer(
+                        visible = isNicklistOpen,
+                        onDismiss = { isNicklistOpen = false },
+                        imeInsets = WindowInsets(bottom = simulatedImeBottom),
+                    ) {
+                        ChannelNicklistPanel(
+                            nicks = nicks,
+                            channelName = "#bangladesh",
+                            onNickClick = {},
+                            onClose = { isNicklistOpen = false },
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        val rootBounds = composeRule.onNodeWithTag("root_ime_container").getUnclippedBoundsInRoot()
+        val panelNode = composeRule.onNodeWithTag(NICKLIST_DRAWER_PANEL_TAG)
+        panelNode.assertIsDisplayed()
+        val boundsNoIme = panelNode.getUnclippedBoundsInRoot()
+
+        // Simulate soft keyboard opening (260dp IME inset)
+        composeRule.runOnIdle { simulatedImeBottom = 260.dp }
+        composeRule.waitForIdle()
+
+        assertTrue("Nicklist must remain open when IME rises", isNicklistOpen)
+        panelNode.assertIsDisplayed()
+        composeRule.onNodeWithText("NICKLIST (5)").assertIsDisplayed()
+        composeRule.onNodeWithText("@Woods_").assertIsDisplayed()
+
+        val boundsWithIme = panelNode.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected nicklist height (${boundsWithIme.height}) to shrink below non-IME height (${boundsNoIme.height})",
+            boundsWithIme.height < boundsNoIme.height,
+        )
+        assertTrue(
+            "Expected nicklist bottom (${boundsWithIme.bottom}) to sit above 260dp IME (rootBottom=${rootBounds.bottom})",
+            boundsWithIme.bottom <= rootBounds.bottom - 250.dp,
+        )
+        assertTrue(
+            "Expected nicklist to stay flush with right edge while IME is open",
+            abs(boundsWithIme.right.value - rootBounds.right.value) <= 2f,
+        )
+
+        // Simulate soft keyboard closing -> nicklist remains open and expands back
+        composeRule.runOnIdle { simulatedImeBottom = 0.dp }
+        composeRule.waitForIdle()
+
+        assertTrue("Nicklist must remain open when IME closes", isNicklistOpen)
+        panelNode.assertIsDisplayed()
+        val boundsAfterImeClose = panelNode.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected nicklist height (${boundsAfterImeClose.height}) to restore after IME closes",
+            abs(boundsAfterImeClose.height.value - boundsNoIme.height.value) <= 2f,
         )
     }
 }

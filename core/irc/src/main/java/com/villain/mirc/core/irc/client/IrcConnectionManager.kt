@@ -120,9 +120,17 @@ class IrcConnectionManager @Inject constructor(
         clients[serverId]?.sendRaw(IrcCommandBuilder.join(channel, key))
     }
 
-    fun onNetworkChanged() {
+    /**
+     * Immediately interrupts backoff delays and resets stalled/open sockets on all active servers
+     * (e.g., on Wi-Fi <-> mobile data handover or network recovery).
+     */
+    fun forceReconnectNow() {
         pruneFinishedClients()
         clients.values.forEach { it.forceReconnectNow() }
+    }
+
+    fun onNetworkChanged() {
+        forceReconnectNow()
     }
 
     fun hasActiveClients(): Boolean {
