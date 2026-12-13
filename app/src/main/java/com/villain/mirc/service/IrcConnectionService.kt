@@ -53,6 +53,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -86,6 +87,7 @@ class IrcConnectionService : Service() {
     private val isStopping = AtomicBoolean(false)
     private val alertNotificationSeq = AtomicInteger(2000)
     internal val foregroundNotificationPosts = AtomicInteger(0)
+    internal val isObservingEvents = AtomicBoolean(false)
 
     private val connectionLockSync = Any()
     private var connectionWakeLock: PowerManager.WakeLock? = null
@@ -227,6 +229,7 @@ class IrcConnectionService : Service() {
 
     override fun onDestroy() {
         isStopping.set(true)
+        isObservingEvents.set(false)
         unregisterNetworkCallback()
         releaseAllConnectionLocks()
         defenseCoordinator.stop()
@@ -318,7 +321,9 @@ class IrcConnectionService : Service() {
 
     private fun observeEventsForLoggingAndAlerts() {
         serviceScope.launch {
-            eventBus.events.collect { event ->
+            eventBus.events
+                .onSubscription { isObservingEvents.set(true) }
+                .collect { event ->
                 val prefs = latestPrefs
                 when (event) {
                     is IrcEvent.Connecting -> {

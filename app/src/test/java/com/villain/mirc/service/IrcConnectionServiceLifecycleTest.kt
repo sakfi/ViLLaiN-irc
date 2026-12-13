@@ -206,6 +206,7 @@ class IrcConnectionServiceLifecycleTest {
         val serverId = 9002L
 
         try {
+            waitUntil { service.isObservingEvents.get() }
             runBlocking {
                 service.eventBus.emit(
                     IrcEvent.Connecting(
@@ -273,6 +274,7 @@ class IrcConnectionServiceLifecycleTest {
         val serverId = 9003L
 
         try {
+            waitUntil { service.isObservingEvents.get() }
             Shadows.shadowOf(service.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
             runBlocking {
                 service.appPreferences.setNotificationsEnabled(true)
