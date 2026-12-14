@@ -29,6 +29,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -78,21 +79,135 @@ data class GitHubReleaseInfo(
     val selectedApk: GitHubReleaseAsset?,
 )
 
+internal data class GitHubHttpResponse(
+    val statusCode: Int,
+    val body: String,
+    val headers: Map<String, String> = emptyMap(),
+) {
+    fun header(name: String): String? =
+        headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+}
+
+internal data class GitHubRedirectResponse(
+    val statusCode: Int,
+    val finalUrl: String,
+    val headers: Map<String, String> = emptyMap(),
+) {
+    fun header(name: String): String? =
+        headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+}
+
+internal interface GitHubUpdateTransport {
+    fun getText(urlString: String, headers: Map<String, String>): GitHubHttpResponse
+    fun resolveRedirect(urlString: String, headers: Map<String, String>): GitHubRedirectResponse
+}
+
 /**
- * Pure-Kotlin GitHub Releases JSON parser and semantic version comparator.
+ * Pure-Kotlin GitHub Releases JSON parser, redirect tag extractor, and semantic version comparator.
  */
 object GitHubReleaseParser {
     const val REPO_OWNER = "sakfi"
     const val REPO_NAME = "ViLLaiN-irc"
     const val LATEST_RELEASE_API_URL =
         "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
+    const val LATEST_RELEASE_HTML_URL =
+        "https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest"
     const val RELEASES_HTML_URL =
         "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
+    const val RELEASE_DOWNLOAD_BASE_URL =
+        "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download"
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val RELEASE_TAG_URL_REGEX = Regex("/releases/tag/([^/?#]+)", RegexOption.IGNORE_CASE)
 
     fun normalizeVersion(raw: String): String {
         return raw.trim().removePrefix("v").removePrefix("V").trim()
+    }
+
+    /**
+     * Extracts the release tag (e.g. `v1.3.1`) from a redirected GitHub release URL such as
+     * `https://github.com/sakfi/ViLLaiN-irc/releases/tag/v1.3.1`.
+     */
+    fun extractTagFromReleaseUrl(urlString: String): String? {
+        val cleaned = urlString.trim().substringBefore('#').substringBefore('?').trimEnd('/')
+        val match = RELEASE_TAG_URL_REGEX.find(cleaned) ?: return null
+        val encodedTag = match.groupValues.getOrNull(1)?.trim().orEmpty()
+        if (encodedTag.isBlank()) return null
+        return runCatching { URLDecoder.decode(encodedTag, Charsets.UTF_8.name()) }
+            .getOrDefault(encodedTag)
+            .trim()
+            .takeIf { it.isNotBlank() }
+    }
+
+    fun buildFallbackApkFileName(tagName: String): String =
+        "ViLLaiN-Irc-$tagName-release.apk"
+
+    fun buildFallbackApkDownloadUrl(tagName: String): String =
+        "$RELEASE_DOWNLOAD_BASE_URL/$tagName/${buildFallbackApkFileName(tagName)}"
+
+    fun buildFallbackReleaseInfo(
+        tagName: String,
+        htmlUrl: String = "$RELEASES_HTML_URL/tag/$tagName",
+    ): GitHubReleaseInfo {
+        val cleanTag = tagName.trim()
+        val version = normalizeVersion(cleanTag)
+        val title = if (version.isNotBlank()) "ViLLaiN Irc v$version" else cleanTag
+        val fileName = buildFallbackApkFileName(cleanTag)
+        val downloadUrl = buildFallbackApkDownloadUrl(cleanTag)
+        return GitHubReleaseInfo(
+            tagName = cleanTag,
+            version = version,
+            title = title,
+            releaseNotes = "Release $cleanTag is available on GitHub.",
+            htmlUrl = htmlUrl.ifBlank { "$RELEASES_HTML_URL/tag/$cleanTag" },
+            selectedApk = GitHubReleaseAsset(
+                name = fileName,
+                downloadUrl = downloadUrl,
+                sizeBytes = 0L,
+            ),
+        )
+    }
+
+    /**
+     * Formats a clear, user-actionable diagnostic message for GitHub HTTP failures, surfacing
+     * `X-RateLimit-Remaining`, GitHub JSON error messages, and redirect fallback status details.
+     */
+    fun formatHttpErrorDiagnostic(
+        statusCode: Int,
+        rateLimitRemaining: String? = null,
+        responseBody: String? = null,
+        fallbackDetail: String? = null,
+    ): String {
+        val details = mutableListOf<String>()
+        val trimmedRemaining = rateLimitRemaining?.trim().orEmpty()
+        if (trimmedRemaining.isNotEmpty()) {
+            if (trimmedRemaining == "0") {
+                details.add("X-RateLimit-Remaining: 0 — API rate limit exceeded")
+            } else {
+                details.add("X-RateLimit-Remaining: $trimmedRemaining")
+            }
+        }
+        val apiMessage = extractGitHubErrorMessage(responseBody)
+        if (!apiMessage.isNullOrBlank()) {
+            details.add(apiMessage)
+        }
+        val trimmedFallback = fallbackDetail?.trim().orEmpty()
+        if (trimmedFallback.isNotEmpty()) {
+            details.add("fallback failed: $trimmedFallback")
+        }
+        return if (details.isEmpty()) {
+            "GitHub returned HTTP $statusCode"
+        } else {
+            "GitHub returned HTTP $statusCode (${details.joinToString("; ")})"
+        }
+    }
+
+    private fun extractGitHubErrorMessage(responseBody: String?): String? {
+        if (responseBody.isNullOrBlank()) return null
+        return runCatching {
+            val root = json.parseToJsonElement(responseBody).jsonObject
+            root.stringField("message").trim().takeIf { it.isNotBlank() }?.take(120)
+        }.getOrNull()
     }
 
     /**
@@ -208,10 +323,20 @@ object GitHubReleaseParser {
 }
 
 @Singleton
-class GitHubUpdateManager @Inject constructor(
-    @ApplicationContext private val context: Context,
+class GitHubUpdateManager internal constructor(
+    private val context: Context?,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val transport: GitHubUpdateTransport,
 ) {
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+    ) : this(
+        context = context,
+        ioDispatcher = Dispatchers.IO,
+        transport = DefaultGitHubUpdateTransport(),
+    )
+
     private val downloadMutex = Mutex()
 
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
@@ -227,75 +352,118 @@ class GitHubUpdateManager @Inject constructor(
 
         return try {
             withContext(ioDispatcher) {
-            try {
-                val (code, body) = httpGetText(GitHubReleaseParser.LATEST_RELEASE_API_URL)
-                if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                try {
+                    val apiHeaders = buildApiRequestHeaders(currentVersion)
+                    val response = transport.getText(
+                        urlString = GitHubReleaseParser.LATEST_RELEASE_API_URL,
+                        headers = apiHeaders,
+                    )
+
+                    if (response.statusCode == HttpURLConnection.HTTP_NOT_FOUND) {
+                        val next = if (silent) {
+                            UpdateState.Idle
+                        } else {
+                            UpdateState.UpToDate(currentVersion)
+                        }
+                        _state.value = next
+                        return@withContext next
+                    }
+
+                    val release: GitHubReleaseInfo = if (response.statusCode in 200..299) {
+                        GitHubReleaseParser.parseLatestReleaseJson(response.body)
+                    } else if (
+                        response.statusCode == HttpURLConnection.HTTP_FORBIDDEN ||
+                        response.statusCode == HTTP_TOO_MANY_REQUESTS
+                    ) {
+                        when (val fallback = resolveLatestReleaseViaRedirect(currentVersion)) {
+                            is FallbackResolution.Found -> fallback.release
+                            is FallbackResolution.NoReleases -> {
+                                val next = if (silent) {
+                                    UpdateState.Idle
+                                } else {
+                                    UpdateState.UpToDate(currentVersion)
+                                }
+                                _state.value = next
+                                return@withContext next
+                            }
+                            is FallbackResolution.Failed -> {
+                                val diagnostic = GitHubReleaseParser.formatHttpErrorDiagnostic(
+                                    statusCode = response.statusCode,
+                                    rateLimitRemaining = response.header(HEADER_RATE_LIMIT_REMAINING),
+                                    responseBody = response.body,
+                                    fallbackDetail = fallback.detail,
+                                )
+                                val err = if (silent) {
+                                    UpdateState.Idle
+                                } else {
+                                    UpdateState.Error(diagnostic)
+                                }
+                                _state.value = err
+                                return@withContext err
+                            }
+                        }
+                    } else {
+                        val diagnostic = GitHubReleaseParser.formatHttpErrorDiagnostic(
+                            statusCode = response.statusCode,
+                            rateLimitRemaining = response.header(HEADER_RATE_LIMIT_REMAINING),
+                            responseBody = response.body,
+                        )
+                        val err = if (silent) {
+                            UpdateState.Idle
+                        } else {
+                            UpdateState.Error(diagnostic)
+                        }
+                        _state.value = err
+                        return@withContext err
+                    }
+
+                    if (release.version.isBlank()) {
+                        val next = if (silent) UpdateState.Idle else UpdateState.UpToDate(currentVersion)
+                        _state.value = next
+                        return@withContext next
+                    }
+
+                    if (!GitHubReleaseParser.isNewerVersion(release.tagName, currentVersion)) {
+                        val next = UpdateState.UpToDate(currentVersion)
+                        _state.value = next
+                        return@withContext next
+                    }
+
+                    val apk = release.selectedApk
+                    if (apk == null) {
+                        val next = if (silent) {
+                            UpdateState.Idle
+                        } else {
+                            UpdateState.Error("Release ${release.tagName} has no APK asset attached.")
+                        }
+                        _state.value = next
+                        return@withContext next
+                    }
+
+                    val available = UpdateState.UpdateAvailable(
+                        latestVersion = release.version,
+                        tagName = release.tagName,
+                        releaseTitle = release.title,
+                        releaseNotes = release.releaseNotes,
+                        apkUrl = apk.downloadUrl,
+                        apkSizeBytes = apk.sizeBytes,
+                        apkFileName = apk.name,
+                        htmlUrl = release.htmlUrl,
+                    )
+                    _state.value = available
+                    available
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
                     val next = if (silent) {
                         UpdateState.Idle
                     } else {
-                        UpdateState.UpToDate(currentVersion)
+                        UpdateState.Error(e.message ?: "Unable to reach GitHub")
                     }
                     _state.value = next
-                    return@withContext next
+                    next
                 }
-                if (code !in 200..299) {
-                    val err = if (silent) {
-                        UpdateState.Idle
-                    } else {
-                        UpdateState.Error("GitHub returned HTTP $code")
-                    }
-                    _state.value = err
-                    return@withContext err
-                }
-
-                val release = GitHubReleaseParser.parseLatestReleaseJson(body)
-                if (release.version.isBlank()) {
-                    val next = if (silent) UpdateState.Idle else UpdateState.UpToDate(currentVersion)
-                    _state.value = next
-                    return@withContext next
-                }
-
-                if (!GitHubReleaseParser.isNewerVersion(release.tagName, currentVersion)) {
-                    val next = UpdateState.UpToDate(currentVersion)
-                    _state.value = next
-                    return@withContext next
-                }
-
-                val apk = release.selectedApk
-                if (apk == null) {
-                    val next = if (silent) {
-                        UpdateState.Idle
-                    } else {
-                        UpdateState.Error("Release ${release.tagName} has no APK asset attached.")
-                    }
-                    _state.value = next
-                    return@withContext next
-                }
-
-                val available = UpdateState.UpdateAvailable(
-                    latestVersion = release.version,
-                    tagName = release.tagName,
-                    releaseTitle = release.title,
-                    releaseNotes = release.releaseNotes,
-                    apkUrl = apk.downloadUrl,
-                    apkSizeBytes = apk.sizeBytes,
-                    apkFileName = apk.name,
-                    htmlUrl = release.htmlUrl,
-                )
-                _state.value = available
-                available
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                val next = if (silent) {
-                    UpdateState.Idle
-                } else {
-                    UpdateState.Error(e.message ?: "Unable to reach GitHub")
-                }
-                _state.value = next
-                next
             }
-        }
         } finally {
             if (_state.value is UpdateState.Checking) {
                 _state.value = UpdateState.Idle
@@ -303,7 +471,54 @@ class GitHubUpdateManager @Inject constructor(
         }
     }
 
+    private sealed interface FallbackResolution {
+        data class Found(val release: GitHubReleaseInfo) : FallbackResolution
+        data object NoReleases : FallbackResolution
+        data class Failed(val detail: String) : FallbackResolution
+    }
+
+    private fun resolveLatestReleaseViaRedirect(currentVersion: String): FallbackResolution {
+        return try {
+            val redirect = transport.resolveRedirect(
+                urlString = GitHubReleaseParser.LATEST_RELEASE_HTML_URL,
+                headers = buildRedirectRequestHeaders(currentVersion),
+            )
+            val tag = GitHubReleaseParser.extractTagFromReleaseUrl(redirect.finalUrl)
+            if (tag != null) {
+                return FallbackResolution.Found(
+                    GitHubReleaseParser.buildFallbackReleaseInfo(
+                        tagName = tag,
+                        htmlUrl = redirect.finalUrl,
+                    )
+                )
+            }
+            if (redirect.statusCode == HttpURLConnection.HTTP_NOT_FOUND) {
+                return FallbackResolution.NoReleases
+            }
+            val cleanedFinalUrl = redirect.finalUrl.substringBefore('?').substringBefore('#').trimEnd('/')
+            if (
+                (redirect.statusCode in 200..299 || redirect.statusCode in REDIRECT_STATUS_CODES) &&
+                cleanedFinalUrl.equals(GitHubReleaseParser.RELEASES_HTML_URL, ignoreCase = true)
+            ) {
+                return FallbackResolution.NoReleases
+            }
+            val rateRemaining = redirect.header(HEADER_RATE_LIMIT_REMAINING)
+            val detail = buildString {
+                append("redirect check returned HTTP ${redirect.statusCode}")
+                if (!rateRemaining.isNullOrBlank()) {
+                    append(" (X-RateLimit-Remaining: ${rateRemaining.trim()})")
+                }
+            }
+            FallbackResolution.Failed(detail)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            FallbackResolution.Failed(e.message ?: "redirect check error")
+        }
+    }
+
     suspend fun downloadUpdate(update: UpdateState.UpdateAvailable): Uri? {
+        val appContext = requireNotNull(context) { "Context is required to download updates." }
         if (!downloadMutex.tryLock()) {
             return null
         }
@@ -319,7 +534,7 @@ class GitHubUpdateManager @Inject constructor(
             withContext(ioDispatcher) {
                 var partFile: File? = null
                 try {
-                    val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+                    val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
                     // Remove older cached APKs before writing the new update
                     updatesDir.listFiles()?.forEach { existing ->
                         if (existing.isFile) runCatching { existing.delete() }
@@ -332,7 +547,10 @@ class GitHubUpdateManager @Inject constructor(
 
                     val connection = openConnectionFollowingRedirects(
                         urlString = update.apkUrl,
-                        acceptHeader = "application/octet-stream",
+                        headers = mapOf(
+                            HEADER_USER_AGENT to buildUserAgent(BuildConfig.VERSION_NAME),
+                            HEADER_ACCEPT to "application/octet-stream",
+                        ),
                     )
                     var totalRead = 0L
                     val contentLength: Long
@@ -398,8 +616,8 @@ class GitHubUpdateManager @Inject constructor(
                     }
 
                     val apkUri = FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
+                        appContext,
+                        "${appContext.packageName}.fileprovider",
                         targetFile,
                     )
                     _state.value = UpdateState.ReadyToInstall(
@@ -425,12 +643,14 @@ class GitHubUpdateManager @Inject constructor(
     }
 
     fun canRequestPackageInstalls(): Boolean {
-        return context.packageManager.canRequestPackageInstalls()
+        val appContext = requireNotNull(context) { "Context is required to inspect install permissions." }
+        return appContext.packageManager.canRequestPackageInstalls()
     }
 
     fun createUnknownSourcesSettingsIntent(): Intent {
+        val appContext = requireNotNull(context) { "Context is required to open install settings." }
         return Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-            data = "package:${context.packageName}".toUri()
+            data = "package:${appContext.packageName}".toUri()
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
@@ -443,56 +663,149 @@ class GitHubUpdateManager @Inject constructor(
         }
     }
 
-    private fun httpGetText(urlString: String): Pair<Int, String> {
-        val connection = openConnectionFollowingRedirects(
-            urlString = urlString,
-            acceptHeader = "application/vnd.github+json",
-        )
-        return try {
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            code to text
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private fun openConnectionFollowingRedirects(
-        urlString: String,
-        acceptHeader: String,
-        maxRedirects: Int = 5,
-    ): HttpURLConnection {
-        var currentUrl = validateHttpsUrl(urlString)
-        var redirects = 0
-        while (true) {
-            val conn = (currentUrl.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                instanceFollowRedirects = false
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                setRequestProperty("User-Agent", "ViLLaiN-Irc-Android/${BuildConfig.VERSION_NAME}")
-                if (redirects == 0 && acceptHeader.isNotBlank()) {
-                    setRequestProperty("Accept", acceptHeader)
-                }
+    private class DefaultGitHubUpdateTransport : GitHubUpdateTransport {
+        override fun getText(urlString: String, headers: Map<String, String>): GitHubHttpResponse {
+            val connection = openConnectionFollowingRedirects(
+                urlString = urlString,
+                headers = headers,
+            )
+            return try {
+                val code = connection.responseCode
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                GitHubHttpResponse(
+                    statusCode = code,
+                    body = text,
+                    headers = extractResponseHeaders(connection),
+                )
+            } finally {
+                connection.disconnect()
             }
-            val code = conn.responseCode
-            val location = conn.getHeaderField("Location")
-            if (code in REDIRECT_STATUS_CODES && !location.isNullOrBlank()) {
-                conn.disconnect()
-                if (redirects >= maxRedirects) {
-                    throw IOException("Too many redirects while contacting update server.")
+        }
+
+        override fun resolveRedirect(
+            urlString: String,
+            headers: Map<String, String>,
+        ): GitHubRedirectResponse {
+            var currentUrl = validateHttpsUrl(urlString)
+            var redirects = 0
+            var method = "HEAD"
+
+            while (true) {
+                val conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    requestMethod = method
+                    instanceFollowRedirects = false
+                    connectTimeout = 15_000
+                    readTimeout = 15_000
+                    headers.forEach { (key, value) -> setRequestProperty(key, value) }
                 }
-                currentUrl = resolveAndValidateHttpsRedirect(currentUrl, location)
-                redirects++
-            } else {
-                return conn
+                val code = conn.responseCode
+                val location = conn.getHeaderField("Location")
+                val respHeaders = extractResponseHeaders(conn)
+                conn.disconnect()
+
+                // Fall back to GET if a proxy or server disallows HEAD
+                if (method == "HEAD" && (code == HttpURLConnection.HTTP_BAD_METHOD || code == HttpURLConnection.HTTP_NOT_IMPLEMENTED)) {
+                    method = "GET"
+                    continue
+                }
+
+                if (code in REDIRECT_STATUS_CODES && !location.isNullOrBlank()) {
+                    val nextUrl = resolveAndValidateHttpsRedirect(currentUrl, location)
+                    if (GitHubReleaseParser.extractTagFromReleaseUrl(nextUrl.toString()) != null) {
+                        return GitHubRedirectResponse(
+                            statusCode = code,
+                            finalUrl = nextUrl.toString(),
+                            headers = respHeaders,
+                        )
+                    }
+                    if (redirects >= MAX_REDIRECTS) {
+                        throw IOException("Too many redirects while resolving latest release.")
+                    }
+                    currentUrl = nextUrl
+                    redirects++
+                    continue
+                }
+
+                return GitHubRedirectResponse(
+                    statusCode = code,
+                    finalUrl = currentUrl.toString(),
+                    headers = respHeaders,
+                )
             }
         }
     }
 
     companion object {
+        const val HEADER_USER_AGENT = "User-Agent"
+        const val HEADER_ACCEPT = "Accept"
+        const val HEADER_RATE_LIMIT_REMAINING = "X-RateLimit-Remaining"
+        const val GITHUB_API_ACCEPT_HEADER = "application/vnd.github+json"
+        private const val HTTP_TOO_MANY_REQUESTS = 429
+        private const val MAX_REDIRECTS = 5
         private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
+
+        fun buildUserAgent(appVersion: String = BuildConfig.VERSION_NAME): String {
+            val cleanVersion = appVersion.trim().ifBlank { "1.0" }
+            return "ViLLaiN-irc-Android/$cleanVersion"
+        }
+
+        internal fun buildApiRequestHeaders(appVersion: String = BuildConfig.VERSION_NAME): Map<String, String> =
+            mapOf(
+                HEADER_USER_AGENT to buildUserAgent(appVersion),
+                HEADER_ACCEPT to GITHUB_API_ACCEPT_HEADER,
+            )
+
+        internal fun buildRedirectRequestHeaders(appVersion: String = BuildConfig.VERSION_NAME): Map<String, String> =
+            mapOf(
+                HEADER_USER_AGENT to buildUserAgent(appVersion),
+            )
+
+        private fun extractResponseHeaders(connection: HttpURLConnection): Map<String, String> {
+            val result = LinkedHashMap<String, String>()
+            for ((key, values) in connection.headerFields) {
+                if (!key.isNullOrBlank() && !values.isNullOrEmpty()) {
+                    result[key] = values.joinToString(", ")
+                }
+            }
+            return result
+        }
+
+        private fun openConnectionFollowingRedirects(
+            urlString: String,
+            headers: Map<String, String>,
+            maxRedirects: Int = MAX_REDIRECTS,
+        ): HttpURLConnection {
+            var currentUrl = validateHttpsUrl(urlString)
+            var redirects = 0
+            while (true) {
+                val conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    val isGitHubApiHost = currentUrl.host.equals("api.github.com", ignoreCase = true)
+                    headers.forEach { (key, value) ->
+                        if (key.equals(HEADER_ACCEPT, ignoreCase = true) && redirects > 0 && !isGitHubApiHost) {
+                            return@forEach
+                        }
+                        setRequestProperty(key, value)
+                    }
+                }
+                val code = conn.responseCode
+                val location = conn.getHeaderField("Location")
+                if (code in REDIRECT_STATUS_CODES && !location.isNullOrBlank()) {
+                    conn.disconnect()
+                    if (redirects >= maxRedirects) {
+                        throw IOException("Too many redirects while contacting update server.")
+                    }
+                    currentUrl = resolveAndValidateHttpsRedirect(currentUrl, location)
+                    redirects++
+                } else {
+                    return conn
+                }
+            }
+        }
 
         internal fun validateHttpsUrl(urlString: String): URL {
             val parsed = URL(urlString)

@@ -1,10 +1,13 @@
 package com.villain.mirc.update
 
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class GitHubUpdateManagerTest {
 
@@ -141,7 +144,7 @@ class GitHubUpdateManagerTest {
         var httpUrlBlocked = false
         try {
             GitHubUpdateManager.validateHttpsUrl("http://github.com/sakfi/ViLLaiN-irc")
-        } catch (_: java.io.IOException) {
+        } catch (_: IOException) {
             httpUrlBlocked = true
         }
         assertTrue("Expected http:// update URL to be blocked", httpUrlBlocked)
@@ -152,9 +155,207 @@ class GitHubUpdateManagerTest {
                 base,
                 "http://evil.example.com/fake.apk",
             )
-        } catch (_: java.io.IOException) {
+        } catch (_: IOException) {
             httpRedirectBlocked = true
         }
         assertTrue("Expected http:// redirect to be blocked", httpRedirectBlocked)
+    }
+
+    @Test
+    fun extractTagFromReleaseUrl_extractsTagAndRejectsNonTagUrls() {
+        assertEquals(
+            "v1.3.1",
+            GitHubReleaseParser.extractTagFromReleaseUrl(
+                "https://github.com/sakfi/ViLLaiN-irc/releases/tag/v1.3.1"
+            ),
+        )
+        assertEquals(
+            "v1.3.1-rc1",
+            GitHubReleaseParser.extractTagFromReleaseUrl(
+                "https://github.com/sakfi/ViLLaiN-irc/releases/tag/v1.3.1-rc1?ref=app#notes"
+            ),
+        )
+        assertNull(
+            GitHubReleaseParser.extractTagFromReleaseUrl(
+                "https://github.com/sakfi/ViLLaiN-irc/releases"
+            ),
+        )
+    }
+
+    @Test
+    fun checkForUpdate_sendsRequiredGitHubHeadersAndParsesValidApiResponse() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var capturedApiUrl: String? = null
+        var capturedHeaders: Map<String, String> = emptyMap()
+        var redirectCalled = false
+
+        val fakeTransport = object : GitHubUpdateTransport {
+            override fun getText(urlString: String, headers: Map<String, String>): GitHubHttpResponse {
+                capturedApiUrl = urlString
+                capturedHeaders = headers
+                return GitHubHttpResponse(
+                    statusCode = 200,
+                    body = """
+                        {
+                          "tag_name": "v1.3.1",
+                          "name": "ViLLaiN Irc v1.3.1",
+                          "html_url": "https://github.com/sakfi/ViLLaiN-irc/releases/tag/v1.3.1",
+                          "body": "Stability & V-Colors fixes",
+                          "assets": [
+                            {
+                              "name": "ViLLaiN-Irc-v1.3.1-release.apk",
+                              "size": 19400000,
+                              "browser_download_url": "https://github.com/sakfi/ViLLaiN-irc/releases/download/v1.3.1/ViLLaiN-Irc-v1.3.1-release.apk"
+                            }
+                          ]
+                        }
+                    """.trimIndent(),
+                    headers = mapOf("X-RateLimit-Remaining" to "59"),
+                )
+            }
+
+            override fun resolveRedirect(urlString: String, headers: Map<String, String>): GitHubRedirectResponse {
+                redirectCalled = true
+                error("Redirect fallback should not be called on HTTP 200")
+            }
+        }
+
+        val manager = GitHubUpdateManager(
+            context = null,
+            ioDispatcher = dispatcher,
+            transport = fakeTransport,
+        )
+
+        val state = manager.checkForUpdate(currentVersion = "1.3.0", silent = false)
+
+        assertEquals(GitHubReleaseParser.LATEST_RELEASE_API_URL, capturedApiUrl)
+        assertEquals("ViLLaiN-irc-Android/1.3.0", capturedHeaders[GitHubUpdateManager.HEADER_USER_AGENT])
+        assertEquals("application/vnd.github+json", capturedHeaders[GitHubUpdateManager.HEADER_ACCEPT])
+        assertFalse("Redirect fallback must not trigger on 200 OK", redirectCalled)
+
+        assertTrue("Expected UpdateAvailable, got $state", state is UpdateState.UpdateAvailable)
+        val available = state as UpdateState.UpdateAvailable
+        assertEquals("1.3.1", available.latestVersion)
+        assertEquals("v1.3.1", available.tagName)
+        assertEquals("ViLLaiN-Irc-v1.3.1-release.apk", available.apkFileName)
+        assertEquals(
+            "https://github.com/sakfi/ViLLaiN-irc/releases/download/v1.3.1/ViLLaiN-Irc-v1.3.1-release.apk",
+            available.apkUrl,
+        )
+        assertEquals(19400000L, available.apkSizeBytes)
+    }
+
+    @Test
+    fun checkForUpdate_recoversFromHttp403ViaGitHubLatestRedirectFallback() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var capturedRedirectUrl: String? = null
+        var capturedRedirectHeaders: Map<String, String> = emptyMap()
+
+        val fakeTransport = object : GitHubUpdateTransport {
+            override fun getText(urlString: String, headers: Map<String, String>): GitHubHttpResponse {
+                return GitHubHttpResponse(
+                    statusCode = 403,
+                    body = """{"message":"API rate limit exceeded for 203.0.113.10."}""",
+                    headers = mapOf("X-RateLimit-Remaining" to "0"),
+                )
+            }
+
+            override fun resolveRedirect(urlString: String, headers: Map<String, String>): GitHubRedirectResponse {
+                capturedRedirectUrl = urlString
+                capturedRedirectHeaders = headers
+                return GitHubRedirectResponse(
+                    statusCode = 302,
+                    finalUrl = "https://github.com/sakfi/ViLLaiN-irc/releases/tag/v1.3.1",
+                )
+            }
+        }
+
+        val manager = GitHubUpdateManager(
+            context = null,
+            ioDispatcher = dispatcher,
+            transport = fakeTransport,
+        )
+
+        val state = manager.checkForUpdate(currentVersion = "1.3.0", silent = false)
+
+        assertEquals(GitHubReleaseParser.LATEST_RELEASE_HTML_URL, capturedRedirectUrl)
+        assertEquals("ViLLaiN-irc-Android/1.3.0", capturedRedirectHeaders[GitHubUpdateManager.HEADER_USER_AGENT])
+
+        assertTrue("Expected UpdateAvailable after 403 fallback, got $state", state is UpdateState.UpdateAvailable)
+        val available = state as UpdateState.UpdateAvailable
+        assertEquals("1.3.1", available.latestVersion)
+        assertEquals("v1.3.1", available.tagName)
+        assertEquals("ViLLaiN-Irc-v1.3.1-release.apk", available.apkFileName)
+        assertEquals(
+            "https://github.com/sakfi/ViLLaiN-irc/releases/download/v1.3.1/ViLLaiN-Irc-v1.3.1-release.apk",
+            available.apkUrl,
+        )
+        assertEquals(
+            "https://github.com/sakfi/ViLLaiN-irc/releases/tag/v1.3.1",
+            available.htmlUrl,
+        )
+    }
+
+    @Test
+    fun checkForUpdate_recoversFromHttp429AndReturnsUpToDateWhenAlreadyLatest() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+
+        val fakeTransport = object : GitHubUpdateTransport {
+            override fun getText(urlString: String, headers: Map<String, String>): GitHubHttpResponse {
+                return GitHubHttpResponse(
+                    statusCode = 429,
+                    body = """{"message":"You have exceeded a secondary rate limit."}""",
+                    headers = mapOf("X-RateLimit-Remaining" to "0"),
+                )
+            }
+
+            override fun resolveRedirect(urlString: String, headers: Map<String, String>): GitHubRedirectResponse {
+                return GitHubRedirectResponse(
+                    statusCode = 302,
+                    finalUrl = "https://github.com/sakfi/ViLLaiN-irc/releases/tag/v1.3.1",
+                )
+            }
+        }
+
+        val manager = GitHubUpdateManager(
+            context = null,
+            ioDispatcher = dispatcher,
+            transport = fakeTransport,
+        )
+
+        val state = manager.checkForUpdate(currentVersion = "1.3.1", silent = false)
+        assertEquals(UpdateState.UpToDate("1.3.1"), state)
+    }
+
+    @Test
+    fun checkForUpdate_surfacesRateLimitHeaderAndFallbackDetailWhenBothFail() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+
+        val fakeTransport = object : GitHubUpdateTransport {
+            override fun getText(urlString: String, headers: Map<String, String>): GitHubHttpResponse {
+                return GitHubHttpResponse(
+                    statusCode = 403,
+                    body = """{"message":"API rate limit exceeded"}""",
+                    headers = mapOf("X-RateLimit-Remaining" to "0"),
+                )
+            }
+
+            override fun resolveRedirect(urlString: String, headers: Map<String, String>): GitHubRedirectResponse {
+                throw IOException("Network unreachable")
+            }
+        }
+
+        val manager = GitHubUpdateManager(
+            context = null,
+            ioDispatcher = dispatcher,
+            transport = fakeTransport,
+        )
+
+        val state = manager.checkForUpdate(currentVersion = "1.3.0", silent = false)
+        assertTrue("Expected UpdateState.Error, got $state", state is UpdateState.Error)
+        val message = (state as UpdateState.Error).message
+        assertTrue("Expected HTTP 403 in diagnostic: $message", message.contains("HTTP 403"))
+        assertTrue("Expected X-RateLimit-Remaining in diagnostic: $message", message.contains("X-RateLimit-Remaining: 0"))
+        assertTrue("Expected fallback error detail in diagnostic: $message", message.contains("Network unreachable"))
     }
 }

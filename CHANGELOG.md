@@ -2,6 +2,15 @@
 
 All notable changes to **ViLLaiN Irc Android** are documented in this file.
 
+## [v1.3.2] - 2026-12-14
+
+### Fixed
+- **Resilient In-App Update Checker (`HTTP 403` Rate-Limit & Header Fix):**
+  - Added explicit `User-Agent` (`ViLLaiN-irc-Android/<version>`) and `Accept: application/vnd.github+json` headers to all GitHub Releases API requests so GitHub never rejects requests due to missing client headers.
+  - Added an automatic zero-rate-limit fallback when `api.github.com` returns `HTTP 403` or `HTTP 429` (such as shared mobile carrier NAT IP rate limits), resolving the latest release tag directly via `https://github.com/sakfi/ViLLaiN-irc/releases/latest` HTTPS redirect and constructing the matching `ViLLaiN-Irc-<tag>-release.apk` download URL, with clear `X-RateLimit-Remaining` and fallback diagnostics if both paths fail.
+
+---
+
 ## [v1.3.1] - 2026-12-14
 
 ### Fixed

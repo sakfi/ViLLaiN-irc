@@ -54,7 +54,7 @@ ViLLaiN-irc/
 - **V-Colors Studio (`V-Colors` Native Auto-Color & Macro Engine):**
   - Cross-client mIRC formatting engine (`Ctrl+K` 99-color palette, `0x04` 6-digit Hex RGB, Bold, Italic, Underline, Strikethrough, Reverse, Reset) with global `ActiveColorContext` restoration (zero mid-line `\u000F` breaks on desktop mIRC / web clients), IME-safe caret-code affix editing (`^K`/`^B`/`^U`), and 400-byte UTF-8 IRC safety fallback.
   - **91-preset catalog** (`6` algorithmic transformers + `85` curated static decorative frames with continuous `,BG` backgrounds), Normal color/affix builder, live-rank channel nick auto-wrapper, **80 toggleable Classic IRC & BDCHAT/Banglish emotion shortcuts**, `/testcolor` local preview, and a 4-tab Material 3 `VColorsStudioSheet` with a composer palette toggle.
-  - Backed by **28 automated test suites (164 unit tests)** plus Compose UI and Robolectric service lifecycle coverage.
+  - Backed by **28 automated test suites (169 unit tests)** plus Compose UI and Robolectric service lifecycle coverage, and a resilient in-app GitHub Releases updater with explicit API headers and zero-rate-limit `HTTP 403`/`429` redirect fallback.
 - **Native mIRC Script Importer & Runtime Interpreter:**
   - Storage Access Framework (SAF) importer for `.mrc`, `.ini`, `.spo`, `servers.ini`, `control.ini`, `users.ini`, `whitelist.txt`, `badnick.txt`, `banpatterns.txt`, and `kick_msgs.txt`.
   - Hardware-backed **Android Keystore (`EncryptedSharedPreferences`)** credential vault — legacy plaintext credentials are never imported or bundled.
