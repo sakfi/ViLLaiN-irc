@@ -170,8 +170,8 @@ data class UserPreferencesSnapshot(
         const val DEFAULT_PART_MESSAGE = "Leaving — ViLLaiN mIRC Android"
         const val DEFAULT_QUIT_MESSAGE = "ViLLaiN mIRC Android"
         const val DEFAULT_CTCP_VERSION = "ViLLaiN mIRC Android"
-        const val DEFAULT_VCOLORS_NICK_PREFIX = "\u0002\u000314[\u000304"
-        const val DEFAULT_VCOLORS_NICK_SUFFIX = "\u000314]\u000F"
+        const val DEFAULT_VCOLORS_NICK_PREFIX = "\u000314[\u000304"
+        const val DEFAULT_VCOLORS_NICK_SUFFIX = "\u000314]"
         val DEFAULT_SERVICE_NICKS = listOf(
             "NickServ",
             "ChanServ",
@@ -180,6 +180,54 @@ data class UserPreferencesSnapshot(
             "HostServ",
             "BotServ",
         )
+
+        private val STRIPPED_WRAPPER_BOTH_REGEX =
+            Regex("^(\\d{1,2}(?:,\\d{1,2})?)([^\\d\\s]+)(\\d{1,2}(?:,\\d{1,2})?)$")
+        private val STRIPPED_WRAPPER_LEAD_REGEX =
+            Regex("^(\\d{1,2}(?:,\\d{1,2})?)([\\[\\]<>()\\u00AB\\u00BB{}|\\u2022\\u00B7*_~:=\\-]+)$")
+        private val STRIPPED_WRAPPER_TRAIL_REGEX =
+            Regex("^([\\[\\]<>()\\u00AB\\u00BB{}|\\u2022\\u00B7*_~:=\\-]+)(\\d{1,2}(?:,\\d{1,2})?)$")
+        private const val WRAPPER_DELIMITERS = "[]<>()\u00AB\u00BB{}|\u2022\u00B7*_~:-="
+
+        private fun formatColorToken(token: String): String? {
+            val parts = token.split(',')
+            val fg = parts[0].toIntOrNull() ?: return null
+            if (fg !in 0..15 && fg != 99) return null
+            if (parts.size == 1) return "\u0003${"%02d".format(fg)}"
+            val bg = parts[1].toIntOrNull() ?: return null
+            if (bg !in 0..15 && bg != 99) return null
+            return "\u0003${"%02d".format(fg)},${"%02d".format(bg)}"
+        }
+
+        /**
+         * Repairs already-persisted V-Colors nick/text wrappers whose `\u0003` (Ctrl+K) bytes
+         * were stripped by an editable text field (e.g. `"14[04"` -> `"\u000314[\u000304"`,
+         * `"14]"` -> `"\u000314]"`), and normalizes legacy defaults with stray `\u0002`/`\u000F`.
+         */
+        fun repairStrippedVColorsWrapper(raw: String): String {
+            if (raw.isEmpty()) return raw
+            if (raw == "\u0002\u000314[\u000304") return DEFAULT_VCOLORS_NICK_PREFIX
+            if (raw == "\u000314]\u000F") return DEFAULT_VCOLORS_NICK_SUFFIX
+            if (raw.indexOf('\u0003') >= 0) return raw
+
+            STRIPPED_WRAPPER_BOTH_REGEX.matchEntire(raw)?.let { m ->
+                val mid = m.groupValues[2]
+                if (mid.any { it in WRAPPER_DELIMITERS }) {
+                    val left = formatColorToken(m.groupValues[1])
+                    val right = formatColorToken(m.groupValues[3])
+                    if (left != null && right != null) return "$left$mid$right"
+                }
+            }
+            STRIPPED_WRAPPER_LEAD_REGEX.matchEntire(raw)?.let { m ->
+                val left = formatColorToken(m.groupValues[1])
+                if (left != null) return "$left${m.groupValues[2]}"
+            }
+            STRIPPED_WRAPPER_TRAIL_REGEX.matchEntire(raw)?.let { m ->
+                val right = formatColorToken(m.groupValues[2])
+                if (right != null) return "${m.groupValues[1]}$right"
+            }
+            return raw
+        }
 
         fun channelKey(network: String, channel: String): String =
             "${network.trim().lowercase()}|${channel.trim().lowercase()}"
@@ -404,12 +452,20 @@ class AppPreferences @Inject constructor(
             vColorsBold = prefs[Keys.VCOLORS_BOLD] ?: false,
             vColorsUnderline = prefs[Keys.VCOLORS_UNDERLINE] ?: false,
             vColorsItalic = prefs[Keys.VCOLORS_ITALIC] ?: false,
-            vColorsTextPrefix = prefs[Keys.VCOLORS_TEXT_PREFIX].orEmpty(),
-            vColorsTextSuffix = prefs[Keys.VCOLORS_TEXT_SUFFIX].orEmpty(),
+            vColorsTextPrefix = UserPreferencesSnapshot.repairStrippedVColorsWrapper(
+                prefs[Keys.VCOLORS_TEXT_PREFIX].orEmpty(),
+            ),
+            vColorsTextSuffix = UserPreferencesSnapshot.repairStrippedVColorsWrapper(
+                prefs[Keys.VCOLORS_TEXT_SUFFIX].orEmpty(),
+            ),
             vColorsNickWrapEnabled = prefs[Keys.VCOLORS_NICK_WRAP_ENABLED] ?: false,
             vColorsNickIncludeRank = prefs[Keys.VCOLORS_NICK_INCLUDE_RANK] ?: true,
-            vColorsNickPrefix = prefs[Keys.VCOLORS_NICK_PREFIX] ?: UserPreferencesSnapshot.DEFAULT_VCOLORS_NICK_PREFIX,
-            vColorsNickSuffix = prefs[Keys.VCOLORS_NICK_SUFFIX] ?: UserPreferencesSnapshot.DEFAULT_VCOLORS_NICK_SUFFIX,
+            vColorsNickPrefix = UserPreferencesSnapshot.repairStrippedVColorsWrapper(
+                prefs[Keys.VCOLORS_NICK_PREFIX] ?: UserPreferencesSnapshot.DEFAULT_VCOLORS_NICK_PREFIX,
+            ),
+            vColorsNickSuffix = UserPreferencesSnapshot.repairStrippedVColorsWrapper(
+                prefs[Keys.VCOLORS_NICK_SUFFIX] ?: UserPreferencesSnapshot.DEFAULT_VCOLORS_NICK_SUFFIX,
+            ),
             vColorsEmotionsClassicEnabled = prefs[Keys.VCOLORS_EMOTIONS_CLASSIC_ENABLED] ?: false,
             vColorsEmotionsBdchatEnabled = prefs[Keys.VCOLORS_EMOTIONS_BDCHAT_ENABLED] ?: false,
             vColorsMatrixOled = prefs[Keys.VCOLORS_MATRIX_OLED] ?: false,
@@ -702,15 +758,45 @@ class AppPreferences @Inject constructor(
             bold?.let { prefs[Keys.VCOLORS_BOLD] = it }
             underline?.let { prefs[Keys.VCOLORS_UNDERLINE] = it }
             italic?.let { prefs[Keys.VCOLORS_ITALIC] = it }
-            textPrefix?.let { prefs[Keys.VCOLORS_TEXT_PREFIX] = it }
-            textSuffix?.let { prefs[Keys.VCOLORS_TEXT_SUFFIX] = it }
+            textPrefix?.let {
+                prefs[Keys.VCOLORS_TEXT_PREFIX] = UserPreferencesSnapshot.repairStrippedVColorsWrapper(it)
+            }
+            textSuffix?.let {
+                prefs[Keys.VCOLORS_TEXT_SUFFIX] = UserPreferencesSnapshot.repairStrippedVColorsWrapper(it)
+            }
             nickWrapEnabled?.let { prefs[Keys.VCOLORS_NICK_WRAP_ENABLED] = it }
             nickIncludeRank?.let { prefs[Keys.VCOLORS_NICK_INCLUDE_RANK] = it }
-            nickPrefix?.let { prefs[Keys.VCOLORS_NICK_PREFIX] = it }
-            nickSuffix?.let { prefs[Keys.VCOLORS_NICK_SUFFIX] = it }
+            nickPrefix?.let {
+                prefs[Keys.VCOLORS_NICK_PREFIX] = UserPreferencesSnapshot.repairStrippedVColorsWrapper(it)
+            }
+            nickSuffix?.let {
+                prefs[Keys.VCOLORS_NICK_SUFFIX] = UserPreferencesSnapshot.repairStrippedVColorsWrapper(it)
+            }
             emotionsClassicEnabled?.let { prefs[Keys.VCOLORS_EMOTIONS_CLASSIC_ENABLED] = it }
             emotionsBdchatEnabled?.let { prefs[Keys.VCOLORS_EMOTIONS_BDCHAT_ENABLED] = it }
             matrixOled?.let { prefs[Keys.VCOLORS_MATRIX_OLED] = it }
+        }
+    }
+
+    /**
+     * Permanently heals any already-persisted V-Colors wrapper strings in DataStore whose
+     * `\u0003` control bytes were stripped (e.g. `"14[04"` / `"14]"`) or that still hold
+     * legacy defaults with stray `\u0002`/`\u000F`.
+     */
+    suspend fun migrateVColorsWrappersIfNeeded() {
+        context.villainDataStore.edit { prefs ->
+            listOf(
+                Keys.VCOLORS_NICK_PREFIX,
+                Keys.VCOLORS_NICK_SUFFIX,
+                Keys.VCOLORS_TEXT_PREFIX,
+                Keys.VCOLORS_TEXT_SUFFIX,
+            ).forEach { key ->
+                val current = prefs[key] ?: return@forEach
+                val repaired = UserPreferencesSnapshot.repairStrippedVColorsWrapper(current)
+                if (repaired != current) {
+                    prefs[key] = repaired
+                }
+            }
         }
     }
 

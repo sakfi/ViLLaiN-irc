@@ -80,6 +80,7 @@ class ServerSettingsStateHolder(
 
     private fun initializeDefaultServersAndAutoConnect() {
         scope.launch(Dispatchers.IO) {
+            appPreferences.migrateVColorsWrappersIfNeeded()
             cleanupLegacyLiberaSeedSuspend()
             migrateLegacyDefaultIdentitySuspend()
             ensureDefaultBdchatPresetSuspend()

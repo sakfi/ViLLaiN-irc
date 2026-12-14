@@ -502,7 +502,7 @@ private fun NormalColorTab(
             )
         }
 
-        // Prefix & Suffix
+        // Prefix & Suffix (preserves mIRC control bytes via ^K / ^B / ^U tokens)
         Text(
             text = "Custom Text Wrapper",
             style = MaterialTheme.typography.titleSmall,
@@ -513,26 +513,41 @@ private fun NormalColorTab(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             OutlinedTextField(
-                value = config.textPrefix,
+                value = VColorsEngine.encodeEditableMirc(config.textPrefix),
                 onValueChange = {
-                    onUpdate(VColorsUpdatePayload(mode = VColorsMode.NORMAL.name, textPrefix = it))
+                    onUpdate(
+                        VColorsUpdatePayload(
+                            mode = VColorsMode.NORMAL.name,
+                            textPrefix = VColorsEngine.decodeEditableMirc(it),
+                        )
+                    )
                 },
                 label = { Text("Prefix") },
-                placeholder = { Text("e.g. » ") },
+                placeholder = { Text("e.g. ^K04\u00BB ") },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
             OutlinedTextField(
-                value = config.textSuffix,
+                value = VColorsEngine.encodeEditableMirc(config.textSuffix),
                 onValueChange = {
-                    onUpdate(VColorsUpdatePayload(mode = VColorsMode.NORMAL.name, textSuffix = it))
+                    onUpdate(
+                        VColorsUpdatePayload(
+                            mode = VColorsMode.NORMAL.name,
+                            textSuffix = VColorsEngine.decodeEditableMirc(it),
+                        )
+                    )
                 },
                 label = { Text("Suffix") },
-                placeholder = { Text("e.g.  «") },
+                placeholder = { Text("e.g.  ^K04\u00AB") },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
         }
+        Text(
+            text = "Control codes: ^K color, ^B bold, ^U underline (preserved automatically)",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Spacer(Modifier.height(12.dp))
     }
 }
@@ -910,9 +925,10 @@ private fun NickColorTab(
         ) {
             val presets = listOf(
                 Triple("[Nick]", VColorsConfig.DEFAULT_NICK_PREFIX, VColorsConfig.DEFAULT_NICK_SUFFIX),
-                Triple("<Nick>", "\u0002\u000311<\u000300", "\u000311>\u000F"),
-                Triple("»Nick«", "\u0002\u000308\u00BB\u000304", "\u000308\u00AB\u000F"),
-                Triple("(Nick)", "\u0002\u000314(\u000309", "\u000314)\u000F"),
+                Triple("\u00ABNick\u00BB", "\u000311\u00AB\u000300", "\u000311\u00BB"),
+                Triple("(Nick)", "\u000304(\u000315", "\u000304)"),
+                Triple("<Nick>", "\u000311<\u000300", "\u000311>"),
+                Triple("\u00BBNick\u00AB", "\u000308\u00BB\u000304", "\u000308\u00AB"),
             )
             presets.forEach { (label, pref, suff) ->
                 FilterChip(
@@ -925,26 +941,37 @@ private fun NickColorTab(
             }
         }
 
-        // Prefix & Suffix Inputs
+        // Prefix & Suffix Inputs (preserves mIRC control bytes via ^K / ^B / ^U tokens)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             OutlinedTextField(
-                value = config.nickPrefix,
-                onValueChange = { onUpdate(VColorsUpdatePayload(nickPrefix = it)) },
+                value = VColorsEngine.encodeEditableMirc(config.nickPrefix),
+                onValueChange = {
+                    onUpdate(VColorsUpdatePayload(nickPrefix = VColorsEngine.decodeEditableMirc(it)))
+                },
                 label = { Text("Nick Prefix") },
+                placeholder = { Text("^K14[^K04") },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
             OutlinedTextField(
-                value = config.nickSuffix,
-                onValueChange = { onUpdate(VColorsUpdatePayload(nickSuffix = it)) },
+                value = VColorsEngine.encodeEditableMirc(config.nickSuffix),
+                onValueChange = {
+                    onUpdate(VColorsUpdatePayload(nickSuffix = VColorsEngine.decodeEditableMirc(it)))
+                },
                 label = { Text("Nick Suffix") },
+                placeholder = { Text("^K14]") },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
         }
+        Text(
+            text = "Control codes: ^K color, ^B bold, ^U underline — or tap a preset chip above",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         OutlinedButton(
             onClick = {

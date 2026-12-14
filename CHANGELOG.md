@@ -2,6 +2,19 @@
 
 All notable changes to **ViLLaiN Irc Android** are documented in this file.
 
+## [v1.3.1] - 2026-12-14
+
+### Fixed
+- **Cross-Client V-Colors Studio Rendering Overhaul:**
+  - **Global `ActiveColorContext` Restoration (`VColorsEngine.kt`):** Eliminated mid-line `\u000F` resets and bare `\u0003` clears across Stage 1 (Nick Auto-Wrapper) and Stage 2 (Emotion Expander), restoring the active frame's inner foreground/background immediately after every wrapped nick or emotion token so dark frames never split into white background gaps on desktop mIRC or web IRC clients.
+  - **Zero Literal Color Digits & Caret-Code Editing (`AppPreferences.kt`, `VColorsStudioSheet.kt`):** Restored `\u0003` control bytes on default nick wrappers (`\u000314[\u000304...\u000314]`), added automatic DataStore migration (`migrateVColorsWrappersIfNeeded`) for legacy `"14[04"` / `"14]"` values, and added `encodeEditableMirc` / `decodeEditableMirc` (`^K`, `^B`, `^U`, `^I`, `^R`, `^O`) so Android IMEs never strip control codes when editing affixes.
+  - **Continuous Frame Backgrounds & Clean Right Borders (`VColorsPresets.kt`, `VColorsEmotions.kt`):** Normalized all 85 static frames (`Design-1`, `Design-16`, `Color-*`, `KooLColorS-*`, `KooL.*`, `ColorZ.*`) with continuous `,BG` background codes across internal spacing and a single closing `\u000F` with zero trailing space overhang, ensured `[B][L][O][C][K]` and `Ascii` transformers always emit explicit `\u0003` color codes, and cleaned trailing spaces/resets across all 80 emotion expansions.
+- **Strict PM Buffer Event Isolation:**
+  - **Atomic Channel Tracking (`IrcStateTracker.kt`, `IrcEventBus.kt`, `IrcConnectionClient.kt`):** Captured affected member channels atomically before mutating user maps on `QUIT` and `NICK`.
+  - **PM Window Isolation & Peer Nick Migration (`BufferStateCoordinator.kt`, `LiveBufferStore.kt`):** Routed third-party `QUIT`, `NICK`, `JOIN`, `PART`, `KICK`, `MODE`, and `TOPIC` notices strictly to their matching `#`/`&` member channels so unrelated server/channel events never leak into open PM buffers, while preserving direct PM peer `QUIT` notices and seamless PM buffer migration (`renamePmBuffer`) when a PM peer changes nick.
+
+---
+
 ## [v1.3.0] - 2026-12-14
 
 ### Added
