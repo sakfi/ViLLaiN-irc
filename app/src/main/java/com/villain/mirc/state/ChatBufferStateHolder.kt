@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import com.villain.mirc.BufferKey
 import com.villain.mirc.MainViewModel
+import com.villain.mirc.core.formatting.VColorsEngine
+import com.villain.mirc.toVColorsConfig
 import com.villain.mirc.core.irc.client.IrcConnectionManager
 import com.villain.mirc.core.irc.protocol.IrcCommandBuilder
 import com.villain.mirc.core.irc.state.ConnectionStatus
@@ -383,6 +385,17 @@ class ChatBufferStateHolder(
                     "raw" -> if (rest.isNotEmpty()) {
                         ircConnectionManager.sendRaw(serverId, rest)
                     }
+                    "testcolor" -> {
+                        val canonicalBuf = liveBufferStore.resolveCanonicalName(serverId, bufferName)
+                        val sample = rest.ifBlank { "ViLLaiN mIRC V-Colors" }
+                        val rendered = VColorsEngine.formatPreview(
+                            sampleText = sample,
+                            config = prefs.toVColorsConfig(),
+                            bufferName = canonicalBuf.ifBlank { "#preview" },
+                            channelNicks = channelNicksFor(serverId, canonicalBuf),
+                        )
+                        appendLine(serverId, canonicalBuf, "V-Colors", rendered, "PRIVMSG")
+                    }
                     else -> {
                         ircConnectionManager.sendRaw(serverId, rawText.substring(1))
                     }
@@ -396,7 +409,16 @@ class ChatBufferStateHolder(
                     setAwayStatus(away = false)
                 }
                 val canonicalBuf = liveBufferStore.resolveCanonicalName(serverId, bufferName)
-                val decorated = MainViewModel.applyOutgoingDecoration(rawText, prefs)
+                val decorated = if (prefs.vColorsEnabled) {
+                    VColorsEngine.formatOutgoing(
+                        rawText = rawText,
+                        bufferName = canonicalBuf,
+                        config = prefs.toVColorsConfig(),
+                        channelNicks = channelNicksFor(serverId, canonicalBuf),
+                    )
+                } else {
+                    MainViewModel.applyOutgoingDecoration(rawText, prefs)
+                }
                 val now = System.currentTimeMillis()
                 ircConnectionManager.sendMessage(serverId, canonicalBuf, decorated)
                 appendLine(serverId, canonicalBuf, myNick, decorated, "PRIVMSG", ts = now)
@@ -413,6 +435,36 @@ class ChatBufferStateHolder(
                     )
                 }
             }
+        }
+    }
+
+    fun emitVColorsTestPreview(sampleText: String = "ViLLaiN mIRC V-Colors") {
+        val serverId = activeServerId()
+        val targetBuf = targetBufferFor(serverId)
+        val canonicalBuf = liveBufferStore.resolveCanonicalName(serverId, targetBuf)
+        val prefs = preferencesFlow.value
+        val sample = sampleText.trim().ifBlank { "ViLLaiN mIRC V-Colors" }
+        val rendered = VColorsEngine.formatPreview(
+            sampleText = sample,
+            config = prefs.toVColorsConfig(),
+            bufferName = canonicalBuf.ifBlank { "#preview" },
+            channelNicks = channelNicksFor(serverId, canonicalBuf),
+        )
+        appendLine(
+            serverId = serverId,
+            bufferName = canonicalBuf,
+            sender = "V-Colors",
+            content = rendered,
+            type = "PRIVMSG",
+        )
+    }
+
+    private fun channelNicksFor(serverId: Long, bufferName: String): Map<String, String> {
+        if (!bufferName.startsWith("#") && !bufferName.startsWith("&")) return emptyMap()
+        val users = runtimeStates.value[serverId]?.channels?.get(bufferName.lowercase())?.users
+            ?: return emptyMap()
+        return users.values.associate { user ->
+            user.nick to (user.highestPrefix?.toString().orEmpty())
         }
     }
 

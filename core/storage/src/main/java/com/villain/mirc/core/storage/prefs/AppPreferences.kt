@@ -107,6 +107,25 @@ data class UserPreferencesSnapshot(
     val decorBold: Boolean = false,
     val decorUnderline: Boolean = false,
 
+    // V-Colors Studio
+    val vColorsEnabled: Boolean = false,
+    val vColorsMode: String = "NORMAL",
+    val vColorsSelectedPresetId: String = "kool_1",
+    val vColorsFg: Int = 99,
+    val vColorsBg: Int? = null,
+    val vColorsBold: Boolean = false,
+    val vColorsUnderline: Boolean = false,
+    val vColorsItalic: Boolean = false,
+    val vColorsTextPrefix: String = "",
+    val vColorsTextSuffix: String = "",
+    val vColorsNickWrapEnabled: Boolean = false,
+    val vColorsNickIncludeRank: Boolean = true,
+    val vColorsNickPrefix: String = DEFAULT_VCOLORS_NICK_PREFIX,
+    val vColorsNickSuffix: String = DEFAULT_VCOLORS_NICK_SUFFIX,
+    val vColorsEmotionsClassicEnabled: Boolean = false,
+    val vColorsEmotionsBdchatEnabled: Boolean = false,
+    val vColorsMatrixOled: Boolean = false,
+
     // Protection & Defense (UDS)
     val udsEnabled: Boolean = true,
     val floodProtectionEnabled: Boolean = true,
@@ -151,6 +170,8 @@ data class UserPreferencesSnapshot(
         const val DEFAULT_PART_MESSAGE = "Leaving — ViLLaiN mIRC Android"
         const val DEFAULT_QUIT_MESSAGE = "ViLLaiN mIRC Android"
         const val DEFAULT_CTCP_VERSION = "ViLLaiN mIRC Android"
+        const val DEFAULT_VCOLORS_NICK_PREFIX = "\u0002\u000314[\u000304"
+        const val DEFAULT_VCOLORS_NICK_SUFFIX = "\u000314]\u000F"
         val DEFAULT_SERVICE_NICKS = listOf(
             "NickServ",
             "ChanServ",
@@ -236,6 +257,25 @@ class AppPreferences @Inject constructor(
         val DECOR_ENABLED = booleanPreferencesKey("decor_enabled")
         val DECOR_BOLD = booleanPreferencesKey("decor_bold")
         val DECOR_UNDERLINE = booleanPreferencesKey("decor_underline")
+
+        // V-Colors Studio
+        val VCOLORS_ENABLED = booleanPreferencesKey("vcolors_enabled")
+        val VCOLORS_MODE = stringPreferencesKey("vcolors_mode")
+        val VCOLORS_SELECTED_PRESET_ID = stringPreferencesKey("vcolors_selected_preset_id")
+        val VCOLORS_FG = intPreferencesKey("vcolors_fg")
+        val VCOLORS_BG = intPreferencesKey("vcolors_bg")
+        val VCOLORS_BOLD = booleanPreferencesKey("vcolors_bold")
+        val VCOLORS_UNDERLINE = booleanPreferencesKey("vcolors_underline")
+        val VCOLORS_ITALIC = booleanPreferencesKey("vcolors_italic")
+        val VCOLORS_TEXT_PREFIX = stringPreferencesKey("vcolors_text_prefix")
+        val VCOLORS_TEXT_SUFFIX = stringPreferencesKey("vcolors_text_suffix")
+        val VCOLORS_NICK_WRAP_ENABLED = booleanPreferencesKey("vcolors_nick_wrap_enabled")
+        val VCOLORS_NICK_INCLUDE_RANK = booleanPreferencesKey("vcolors_nick_include_rank")
+        val VCOLORS_NICK_PREFIX = stringPreferencesKey("vcolors_nick_prefix")
+        val VCOLORS_NICK_SUFFIX = stringPreferencesKey("vcolors_nick_suffix")
+        val VCOLORS_EMOTIONS_CLASSIC_ENABLED = booleanPreferencesKey("vcolors_emotions_classic_enabled")
+        val VCOLORS_EMOTIONS_BDCHAT_ENABLED = booleanPreferencesKey("vcolors_emotions_bdchat_enabled")
+        val VCOLORS_MATRIX_OLED = booleanPreferencesKey("vcolors_matrix_oled")
 
         // Protection & Defense
         val UDS_ENABLED = booleanPreferencesKey("uds_enabled")
@@ -355,6 +395,24 @@ class AppPreferences @Inject constructor(
             decorEnabled = prefs[Keys.DECOR_ENABLED] ?: false,
             decorBold = prefs[Keys.DECOR_BOLD] ?: false,
             decorUnderline = prefs[Keys.DECOR_UNDERLINE] ?: false,
+
+            vColorsEnabled = prefs[Keys.VCOLORS_ENABLED] ?: false,
+            vColorsMode = prefs[Keys.VCOLORS_MODE] ?: "NORMAL",
+            vColorsSelectedPresetId = prefs[Keys.VCOLORS_SELECTED_PRESET_ID] ?: "kool_1",
+            vColorsFg = (prefs[Keys.VCOLORS_FG] ?: 99).let { if (it in 0..99) it else 99 },
+            vColorsBg = prefs[Keys.VCOLORS_BG]?.takeIf { it in 0..98 },
+            vColorsBold = prefs[Keys.VCOLORS_BOLD] ?: false,
+            vColorsUnderline = prefs[Keys.VCOLORS_UNDERLINE] ?: false,
+            vColorsItalic = prefs[Keys.VCOLORS_ITALIC] ?: false,
+            vColorsTextPrefix = prefs[Keys.VCOLORS_TEXT_PREFIX].orEmpty(),
+            vColorsTextSuffix = prefs[Keys.VCOLORS_TEXT_SUFFIX].orEmpty(),
+            vColorsNickWrapEnabled = prefs[Keys.VCOLORS_NICK_WRAP_ENABLED] ?: false,
+            vColorsNickIncludeRank = prefs[Keys.VCOLORS_NICK_INCLUDE_RANK] ?: true,
+            vColorsNickPrefix = prefs[Keys.VCOLORS_NICK_PREFIX] ?: UserPreferencesSnapshot.DEFAULT_VCOLORS_NICK_PREFIX,
+            vColorsNickSuffix = prefs[Keys.VCOLORS_NICK_SUFFIX] ?: UserPreferencesSnapshot.DEFAULT_VCOLORS_NICK_SUFFIX,
+            vColorsEmotionsClassicEnabled = prefs[Keys.VCOLORS_EMOTIONS_CLASSIC_ENABLED] ?: false,
+            vColorsEmotionsBdchatEnabled = prefs[Keys.VCOLORS_EMOTIONS_BDCHAT_ENABLED] ?: false,
+            vColorsMatrixOled = prefs[Keys.VCOLORS_MATRIX_OLED] ?: false,
 
             udsEnabled = prefs[Keys.UDS_ENABLED] ?: true,
             floodProtectionEnabled = prefs[Keys.FLOOD_PROTECTION_ENABLED] ?: true,
@@ -604,6 +662,56 @@ class AppPreferences @Inject constructor(
 
     suspend fun setDecorUnderline(enabled: Boolean) {
         context.villainDataStore.edit { it[Keys.DECOR_UNDERLINE] = enabled }
+    }
+
+    // --- V-Colors Studio ---
+    suspend fun setVColorsEnabled(enabled: Boolean) {
+        context.villainDataStore.edit { it[Keys.VCOLORS_ENABLED] = enabled }
+    }
+
+    suspend fun updateVColors(
+        enabled: Boolean? = null,
+        mode: String? = null,
+        selectedPresetId: String? = null,
+        fg: Int? = null,
+        bg: Int? = null,
+        clearBg: Boolean = false,
+        bold: Boolean? = null,
+        underline: Boolean? = null,
+        italic: Boolean? = null,
+        textPrefix: String? = null,
+        textSuffix: String? = null,
+        nickWrapEnabled: Boolean? = null,
+        nickIncludeRank: Boolean? = null,
+        nickPrefix: String? = null,
+        nickSuffix: String? = null,
+        emotionsClassicEnabled: Boolean? = null,
+        emotionsBdchatEnabled: Boolean? = null,
+        matrixOled: Boolean? = null,
+    ) {
+        context.villainDataStore.edit { prefs ->
+            enabled?.let { prefs[Keys.VCOLORS_ENABLED] = it }
+            mode?.let { prefs[Keys.VCOLORS_MODE] = it }
+            selectedPresetId?.let { prefs[Keys.VCOLORS_SELECTED_PRESET_ID] = it }
+            fg?.let { prefs[Keys.VCOLORS_FG] = if (it in 0..99) it else 99 }
+            if (clearBg) {
+                prefs.remove(Keys.VCOLORS_BG)
+            } else if (bg != null) {
+                if (bg in 0..98) prefs[Keys.VCOLORS_BG] = bg else prefs.remove(Keys.VCOLORS_BG)
+            }
+            bold?.let { prefs[Keys.VCOLORS_BOLD] = it }
+            underline?.let { prefs[Keys.VCOLORS_UNDERLINE] = it }
+            italic?.let { prefs[Keys.VCOLORS_ITALIC] = it }
+            textPrefix?.let { prefs[Keys.VCOLORS_TEXT_PREFIX] = it }
+            textSuffix?.let { prefs[Keys.VCOLORS_TEXT_SUFFIX] = it }
+            nickWrapEnabled?.let { prefs[Keys.VCOLORS_NICK_WRAP_ENABLED] = it }
+            nickIncludeRank?.let { prefs[Keys.VCOLORS_NICK_INCLUDE_RANK] = it }
+            nickPrefix?.let { prefs[Keys.VCOLORS_NICK_PREFIX] = it }
+            nickSuffix?.let { prefs[Keys.VCOLORS_NICK_SUFFIX] = it }
+            emotionsClassicEnabled?.let { prefs[Keys.VCOLORS_EMOTIONS_CLASSIC_ENABLED] = it }
+            emotionsBdchatEnabled?.let { prefs[Keys.VCOLORS_EMOTIONS_BDCHAT_ENABLED] = it }
+            matrixOled?.let { prefs[Keys.VCOLORS_MATRIX_OLED] = it }
+        }
     }
 
     // --- Protection & Defense ---

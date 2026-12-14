@@ -1182,8 +1182,8 @@ class IrcConnectionClient(
 
     private fun handleQuit(msg: ParsedIrcMessage) {
         val hm = msg.hostmask ?: return
-        stateTracker.onQuit(config.serverId, hm.nick)
-        eventBus.emit(IrcEvent.Quit(config.serverId, hm.nick, msg.trailing))
+        val affectedChannels = stateTracker.onQuit(config.serverId, hm.nick)
+        eventBus.emit(IrcEvent.Quit(config.serverId, hm.nick, msg.trailing, affectedChannels))
     }
 
     private fun handleKick(msg: ParsedIrcMessage, sessionScope: CoroutineScope) {
@@ -1214,8 +1214,8 @@ class IrcConnectionClient(
             // Allow mid-session NickServ prompt to re-identify if user reclaims/switches nick
             lastAutoIdNick = null
         }
-        stateTracker.onNickChange(config.serverId, oldNick, newNick, isSelf)
-        eventBus.emit(IrcEvent.NickChange(config.serverId, oldNick, newNick))
+        val affectedChannels = stateTracker.onNickChange(config.serverId, oldNick, newNick, isSelf)
+        eventBus.emit(IrcEvent.NickChange(config.serverId, oldNick, newNick, affectedChannels))
     }
 
     private fun handleMode(msg: ParsedIrcMessage) {

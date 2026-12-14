@@ -30,10 +30,10 @@ val hasReleaseSigning = releaseKeystoreFile != null &&
 
 val resolvedVersionName: String = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() }
     ?: System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
-    ?: "1.2.2"
+    ?: "1.3.0"
 val resolvedVersionCode: Int = (project.findProperty("versionCode") as String?)?.toIntOrNull()
     ?: System.getenv("VERSION_CODE")?.toIntOrNull()
-    ?: 10
+    ?: 11
 
 android {
     namespace = "com.villain.mirc"

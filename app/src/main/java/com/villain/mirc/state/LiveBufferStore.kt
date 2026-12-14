@@ -262,9 +262,16 @@ class LiveBufferStore @Inject constructor(
                 )
             }
             is IrcEvent.Notice -> {
+                val targetBuf = when {
+                    BufferKey.isChannel(event.target) -> event.target
+                    coordinator.hasOpenBuffer(sid, event.senderNick) && BufferKey.isPm(event.senderNick) ->
+                        coordinator.resolveCanonicalName(sid, event.senderNick)
+                    BufferKey.isPm(targetBufferFor(sid)) -> BufferKey.STATUS_BUFFER
+                    else -> targetBufferFor(sid)
+                }
                 appendLine(
                     serverId = sid,
-                    bufferName = targetBufferFor(sid),
+                    bufferName = targetBuf,
                     sender = event.senderNick,
                     content = "-${event.senderNick}- ${event.message}",
                     type = "NOTICE",
@@ -317,6 +324,7 @@ class LiveBufferStore @Inject constructor(
                 )
             }
             is IrcEvent.Join -> {
+                if (!BufferKey.isChannel(event.channel)) return
                 val myNick = ircStateTracker.servers.value[sid]?.currentNick?.ifBlank { null }
                     ?: prefs.defaultNick
                 val isSelf = event.nick.equals(myNick, ignoreCase = true)
@@ -340,11 +348,12 @@ class LiveBufferStore @Inject constructor(
                 }
             }
             is IrcEvent.Part -> {
+                if (!BufferKey.isChannel(event.channel)) return
                 val myNick = ircStateTracker.servers.value[sid]?.currentNick?.ifBlank { null }
                     ?: prefs.defaultNick
                 if (event.nick.equals(myNick, ignoreCase = true)) {
                     coordinator.removeBuffer(sid, event.channel)
-                } else if (!prefs.hidePartMessages) {
+                } else if (!prefs.hidePartMessages && coordinator.hasOpenBuffer(sid, event.channel)) {
                     appendLine(
                         serverId = sid,
                         bufferName = event.channel,
@@ -357,58 +366,77 @@ class LiveBufferStore @Inject constructor(
             }
             is IrcEvent.Quit -> {
                 if (!prefs.hideQuitMessages) {
-                    appendLine(
+                    val affectedChannels = event.channels.ifEmpty {
+                        ircStateTracker.channelsContainingNick(sid, event.nick)
+                    }
+                    coordinator.onUserQuit(
                         serverId = sid,
-                        bufferName = targetBufferFor(sid),
-                        sender = event.nick,
-                        content = "*** ${event.nick} quit (${event.reason})",
-                        type = "QUIT",
-                        ts = event.timestampMillis,
+                        nick = event.nick,
+                        reason = event.reason,
+                        affectedChannels = affectedChannels,
+                        timestampMillis = event.timestampMillis,
+                        maxLines = prefs.maxScrollbackLines,
                     )
                 }
             }
             is IrcEvent.NickChange -> {
-                appendLine(
+                val myNick = ircStateTracker.servers.value[sid]?.currentNick?.ifBlank { null }
+                    ?: prefs.defaultNick
+                val isSelf = event.newNick.equals(myNick, ignoreCase = true) ||
+                    event.oldNick.equals(myNick, ignoreCase = true)
+                val affectedChannels = event.channels.ifEmpty {
+                    (ircStateTracker.channelsContainingNick(sid, event.oldNick) +
+                        ircStateTracker.channelsContainingNick(sid, event.newNick))
+                        .distinctBy { it.lowercase() }
+                }
+                coordinator.onNickChanged(
                     serverId = sid,
-                    bufferName = targetBufferFor(sid),
-                    sender = event.oldNick,
-                    content = "*** ${event.oldNick} is now known as ${event.newNick}",
-                    type = "NOTICE",
-                    ts = event.timestampMillis,
+                    oldNick = event.oldNick,
+                    newNick = event.newNick,
+                    affectedChannels = affectedChannels,
+                    timestampMillis = event.timestampMillis,
+                    isSelf = isSelf,
+                    maxLines = prefs.maxScrollbackLines,
                 )
             }
             is IrcEvent.ModeChange -> {
-                val targetBuf = if (event.target.startsWith("#") || event.target.startsWith("&")) {
+                val argSuffix = if (event.args.isNotEmpty()) " ${event.args.joinToString(" ")}" else ""
+                val targetBuf = if (BufferKey.isChannel(event.target)) {
                     event.target
                 } else {
-                    targetBufferFor(sid)
+                    BufferKey.STATUS_BUFFER
                 }
-                val argSuffix = if (event.args.isNotEmpty()) " ${event.args.joinToString(" ")}" else ""
-                appendLine(
-                    serverId = sid,
-                    bufferName = targetBuf,
-                    sender = event.setterNick,
-                    content = "*** ${event.setterNick} sets mode ${event.modes}$argSuffix",
-                    type = "NOTICE",
-                    ts = event.timestampMillis,
-                )
+                if (targetBuf.isEmpty() || coordinator.hasOpenBuffer(sid, targetBuf)) {
+                    appendLine(
+                        serverId = sid,
+                        bufferName = targetBuf,
+                        sender = event.setterNick,
+                        content = "*** ${event.setterNick} sets mode ${event.modes}$argSuffix",
+                        type = "NOTICE",
+                        ts = event.timestampMillis,
+                    )
+                }
             }
             is IrcEvent.Kick -> {
+                if (!BufferKey.isChannel(event.channel)) return
                 val myNick = ircStateTracker.servers.value[sid]?.currentNick?.ifBlank { null }
                     ?: prefs.defaultNick
-                appendLine(
-                    serverId = sid,
-                    bufferName = event.channel,
-                    sender = event.kickerNick,
-                    content = "*** ${event.targetNick} kicked by ${event.kickerNick} (${event.reason})",
-                    type = "KICK",
-                    ts = event.timestampMillis,
-                )
+                if (coordinator.hasOpenBuffer(sid, event.channel)) {
+                    appendLine(
+                        serverId = sid,
+                        bufferName = event.channel,
+                        sender = event.kickerNick,
+                        content = "*** ${event.targetNick} kicked by ${event.kickerNick} (${event.reason})",
+                        type = "KICK",
+                        ts = event.timestampMillis,
+                    )
+                }
                 if (event.targetNick.equals(myNick, ignoreCase = true) && !prefs.autoRejoinOnKick) {
                     coordinator.removeBuffer(sid, event.channel)
                 }
             }
             is IrcEvent.TopicChange -> {
+                if (!BufferKey.isChannel(event.channel)) return
                 coordinator.updateTopic(sid, event.channel, event.topic)
             }
             is IrcEvent.Ctcp -> {

@@ -2,8 +2,10 @@ package com.villain.mirc.feature.chat
 
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,6 +53,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -74,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import com.villain.mirc.core.formatting.MircFormatter
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatWorkspace(
     buffers: List<BufferTabItem>,
@@ -89,6 +94,9 @@ fun ChatWorkspace(
     pendingInsertText: String? = null,
     onPendingInsertConsumed: () -> Unit = {},
     onOpenBuffer: (bufferName: String) -> Unit = {},
+    vColorsEnabled: Boolean = false,
+    onToggleVColors: (() -> Unit)? = null,
+    onOpenVColorsStudio: (() -> Unit)? = null,
 ) {
     val normalizedActive = activeBufferName.trim()
     val activeBufItem = remember(buffers, normalizedActive) {
@@ -196,6 +204,39 @@ fun ChatWorkspace(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (onToggleVColors != null || onOpenVColorsStudio != null) {
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (vColorsEnabled) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        Color.Transparent
+                                    }
+                                )
+                                .combinedClickable(
+                                    onClickLabel = if (vColorsEnabled) "Disable V-Colors" else "Enable V-Colors",
+                                    onLongClickLabel = "Open V-Colors Studio",
+                                    onClick = { onToggleVColors?.invoke() ?: onOpenVColorsStudio?.invoke() },
+                                    onLongClick = { onOpenVColorsStudio?.invoke() },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Palette,
+                                contentDescription = if (vColorsEnabled) "V-Colors Active (tap to toggle, hold for Studio)" else "V-Colors Off (tap to toggle, hold for Studio)",
+                                tint = if (vColorsEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
                     val placeholderText = if (activeBufferName.isBlank()) {
                         "Type /join #channel or /command"
                     } else {

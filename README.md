@@ -46,13 +46,14 @@ ViLLaiN-irc/
 - **Full IRCv3 & Doze-Proof Persistent Background Engine:**
   - Pure-Kotlin Ktor TCP/TLS sockets (`SO_KEEPALIVE` + `TCP_NODELAY`) with multi-line IRCv3 `CAP LS 302`, 400-byte chunked **SASL PLAIN**, 512-byte RFC line splitting, Keystore-backed NickServ Auto-ID, silent post-`JOIN` `WHO` (IAL) / `MODE +b` (IBL) syncing, and token-bucket anti-flood pacing.
   - Sticky Android `ForegroundService` (`remoteMessaging|dataSync`) with reference-counted `PARTIAL_WAKE_LOCK` + `WifiLock` per active server, `ConnectivityManager.NetworkCallback` Wi-Fi ↔ 5G handover recovery (`onLost` → `onAvailable`), 45-second idle `PING :keepalive` / 20-second stalled-socket watchdog, and one-tap battery optimization exemption.
-- **Modular UI State, Drawer Context Menus & Right-Side Nicklist:**
+- **Modular UI State, Drawer Context Menus, Strict PM Isolation & Right-Side Nicklist:**
   - `@ApplicationScope` singleton `LiveBufferStore` preserves active channel & PM history across app switches, notification taps (`singleTop` + `onNewIntent`), and Room v4 backfill, backed by modular state holders and leaf `collectAsStateWithLifecycle()` hosts.
+  - Strict PM buffer event isolation routes third-party `QUIT`/`NICK`/`JOIN`/`PART`/`KICK`/`MODE`/`TOPIC` notices exclusively to `#`/`&` member channels—never leaking into open PM windows—with peer-only PM notices and seamless `renamePmBuffer` migration on peer nick change.
   - Left-drawer long-press context menus (`Whois`, `Ignore / Defense`, `Clear Buffer Logs`, `Close PM`, `Part & Close Channel`, `Reconnect / Disconnect`, `Remove Server`), unread PM counter badges + tappable in-channel notices, IME viewport-shrink auto-scroll, and a persistent right-side slide-in `ChannelNicklistPanel` with nick filtering and `imePadding()`.
   - Role-aware Material 3 action sheets dynamically adapting across **Regular User**, **Channel OP (`%` / `@` / `&` / `~`)**, and **IRCop / Network Admin** privilege tiers (`WHOIS`, `Query`, `Op/Deop`, `Kick`, `Ban`, `Kick+Ban`, `Lockdown`, and Oper controls).
-- **ViLLaiN Auto-Color Engine & Macro Studio:**
-  - Complete mIRC formatting renderer (`Ctrl+K` 99-color palette, `0x04` 6-digit Hex RGB, Bold, Italic, Underline, Strikethrough, Reverse, Reset).
-  - **90+ decorative presets**, normal color/affix builder, nick auto-wrappers, and emotion shortcuts.
+- **V-Colors Studio (`V-Colors` Native Auto-Color & Macro Engine):**
+  - Complete mIRC formatting renderer (`Ctrl+K` 99-color palette, `0x04` 6-digit Hex RGB, Bold, Italic, Underline, Strikethrough, Reverse, Reset) with 400-byte UTF-8 IRC safety fallback.
+  - **91-preset catalog** (`6` algorithmic transformers + `85` curated static decorative frames), Normal color/affix builder, live-rank channel nick auto-wrapper, **80 toggleable Classic IRC & BDCHAT/Banglish emotion shortcuts**, `/testcolor` local preview, and a 4-tab Material 3 `VColorsStudioSheet` with a composer palette toggle.
 - **Native mIRC Script Importer & Runtime Interpreter:**
   - Storage Access Framework (SAF) importer for `.mrc`, `.ini`, `.spo`, `servers.ini`, `control.ini`, `users.ini`, `whitelist.txt`, `badnick.txt`, `banpatterns.txt`, and `kick_msgs.txt`.
   - Hardware-backed **Android Keystore (`EncryptedSharedPreferences`)** credential vault — legacy plaintext credentials are never imported or bundled.

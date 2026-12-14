@@ -232,19 +232,29 @@ class IrcStateTracker @Inject constructor() {
         }
     }
 
-    fun onQuit(serverId: Long, nick: String) {
+    fun onQuit(serverId: Long, nick: String): List<String> {
         val nickKey = nick.lowercase()
+        var affectedChannels: List<String> = emptyList()
         updateServer(serverId) { cur ->
+            val matched = mutableListOf<String>()
             val updatedChannels = cur.channels.mapValues { (_, chan) ->
-                if (nickKey in chan.users) chan.copy(users = chan.users - nickKey) else chan
+                if (nickKey in chan.users) {
+                    matched.add(chan.name)
+                    chan.copy(users = chan.users - nickKey)
+                } else {
+                    chan
+                }
             }
+            affectedChannels = matched
             cur.copy(channels = updatedChannels, ial = cur.ial - nickKey)
         }
+        return affectedChannels
     }
 
-    fun onNickChange(serverId: Long, oldNick: String, newNick: String, isSelf: Boolean) {
+    fun onNickChange(serverId: Long, oldNick: String, newNick: String, isSelf: Boolean): List<String> {
         val oldKey = oldNick.lowercase()
         val newKey = newNick.lowercase()
+        var affectedChannels: List<String> = emptyList()
         updateServer(serverId) { cur ->
             val oldIal = cur.ial[oldKey]
             val newIalMap = if (oldIal != null) {
@@ -252,16 +262,20 @@ class IrcStateTracker @Inject constructor() {
             } else {
                 cur.ial
             }
+            val matched = mutableListOf<String>()
             val updatedChannels = cur.channels.mapValues { (_, chan) ->
                 val user = chan.users[oldKey] ?: return@mapValues chan
+                matched.add(chan.name)
                 chan.copy(users = (chan.users - oldKey) + (newKey to user.copy(nick = newNick)))
             }
+            affectedChannels = matched
             cur.copy(
                 currentNick = if (isSelf) newNick else cur.currentNick,
                 ial = newIalMap,
                 channels = updatedChannels,
             )
         }
+        return affectedChannels
     }
 
     fun onNamesReply(serverId: Long, channel: String, prefixedNicks: List<String>) {
@@ -407,6 +421,15 @@ class IrcStateTracker @Inject constructor() {
 
     fun getIalEntry(serverId: Long, nick: String): IalEntry? =
         _servers.value[serverId]?.ial?.get(nick.lowercase())
+
+    fun channelsContainingNick(serverId: Long, nick: String): List<String> {
+        val nickKey = nick.lowercase()
+        if (nickKey.isEmpty()) return emptyList()
+        val channels = _servers.value[serverId]?.channels ?: return emptyList()
+        return channels.values
+            .filter { nickKey in it.users }
+            .map { it.name }
+    }
 
     fun getBans(serverId: Long, channel: String): List<BanEntry> =
         _servers.value[serverId]?.channels?.get(channel.lowercase())?.bans.orEmpty()

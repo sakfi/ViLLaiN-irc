@@ -358,6 +358,30 @@ class MainActivity : ComponentActivity() {
                     onDownloadUpdate = viewModel::downloadUpdate,
                     onInstallUpdate = launchApkInstaller,
                     onDismissUpdatePopup = viewModel::dismissStartupUpdatePopup,
+                    onSetVColorsEnabled = viewModel::setVColorsEnabled,
+                    onUpdateVColors = { payload ->
+                        viewModel.updateVColors(
+                            enabled = payload.enabled,
+                            mode = payload.mode,
+                            selectedPresetId = payload.selectedPresetId,
+                            fg = payload.fg,
+                            bg = payload.bg,
+                            clearBg = payload.clearBg,
+                            bold = payload.bold,
+                            underline = payload.underline,
+                            italic = payload.italic,
+                            textPrefix = payload.textPrefix,
+                            textSuffix = payload.textSuffix,
+                            nickWrapEnabled = payload.nickWrapEnabled,
+                            nickIncludeRank = payload.nickIncludeRank,
+                            nickPrefix = payload.nickPrefix,
+                            nickSuffix = payload.nickSuffix,
+                            emotionsClassicEnabled = payload.emotionsClassicEnabled,
+                            emotionsBdchatEnabled = payload.emotionsBdchatEnabled,
+                            matrixOled = payload.matrixOled,
+                        )
+                    },
+                    onTestVColorsInChat = viewModel::emitVColorsTestPreview,
                     onExitApp = {
                         viewModel.shutdownAndExit {
                             finishAffinity()

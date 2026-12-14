@@ -234,6 +234,52 @@ class ServerSettingsStateHolder(
     fun setDecorBold(enabled: Boolean) { scope.launch { appPreferences.setDecorBold(enabled) } }
     fun setDecorUnderline(enabled: Boolean) { scope.launch { appPreferences.setDecorUnderline(enabled) } }
 
+    fun setVColorsEnabled(enabled: Boolean) { scope.launch { appPreferences.setVColorsEnabled(enabled) } }
+
+    fun updateVColors(
+        enabled: Boolean? = null,
+        mode: String? = null,
+        selectedPresetId: String? = null,
+        fg: Int? = null,
+        bg: Int? = null,
+        clearBg: Boolean = false,
+        bold: Boolean? = null,
+        underline: Boolean? = null,
+        italic: Boolean? = null,
+        textPrefix: String? = null,
+        textSuffix: String? = null,
+        nickWrapEnabled: Boolean? = null,
+        nickIncludeRank: Boolean? = null,
+        nickPrefix: String? = null,
+        nickSuffix: String? = null,
+        emotionsClassicEnabled: Boolean? = null,
+        emotionsBdchatEnabled: Boolean? = null,
+        matrixOled: Boolean? = null,
+    ) {
+        scope.launch {
+            appPreferences.updateVColors(
+                enabled = enabled,
+                mode = mode,
+                selectedPresetId = selectedPresetId,
+                fg = fg,
+                bg = bg,
+                clearBg = clearBg,
+                bold = bold,
+                underline = underline,
+                italic = italic,
+                textPrefix = textPrefix,
+                textSuffix = textSuffix,
+                nickWrapEnabled = nickWrapEnabled,
+                nickIncludeRank = nickIncludeRank,
+                nickPrefix = nickPrefix,
+                nickSuffix = nickSuffix,
+                emotionsClassicEnabled = emotionsClassicEnabled,
+                emotionsBdchatEnabled = emotionsBdchatEnabled,
+                matrixOled = matrixOled,
+            )
+        }
+    }
+
     fun setDefenseFlags(
         udsEnabled: Boolean? = null,
         floodEnabled: Boolean? = null,

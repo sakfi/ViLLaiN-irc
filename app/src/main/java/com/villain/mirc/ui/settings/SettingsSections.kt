@@ -66,6 +66,8 @@ import com.villain.mirc.BuildConfig
 import com.villain.mirc.ImportUiState
 import com.villain.mirc.R
 import com.villain.mirc.core.formatting.MircFormatter
+import com.villain.mirc.core.formatting.VColorsMode
+import com.villain.mirc.core.formatting.VColorsPresets
 import com.villain.mirc.core.irc.client.AutoJoinParser
 import com.villain.mirc.core.storage.db.entity.ServerEntity
 import com.villain.mirc.core.storage.prefs.AppThemeMode
@@ -566,6 +568,33 @@ internal fun AppearanceSettingsSection(
     callbacks: SettingsCallbacks,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (matchesSearch(
+                query,
+                "vcolors", "v-colors", "studio", "color", "design", "effect", "transformer",
+                "matrix", "kool", "emotion", "bdchat", "nick", "wrapper", "appearance",
+            )
+        ) {
+            val activePresetName = remember(prefs.vColorsSelectedPresetId) {
+                VColorsPresets.byId(prefs.vColorsSelectedPresetId)?.displayName ?: prefs.vColorsSelectedPresetId
+            }
+            val modeLabel = if (prefs.vColorsMode == VColorsMode.DESIGN.name) {
+                "Design: $activePresetName"
+            } else {
+                "Normal Color"
+            }
+            val statusSummary = if (prefs.vColorsEnabled) {
+                "Active • $modeLabel • 91 presets & 80 emotions"
+            } else {
+                "Off • $modeLabel • Tap to open V-Colors Studio"
+            }
+            SettingsActionCard(
+                title = "V-Colors Studio",
+                subtitle = statusSummary,
+                icon = Icons.Default.Palette,
+                onClick = callbacks.onOpenVColorsStudio,
+            )
+        }
+
         if (matchesSearch(query, "appearance", "theme", "dark", "light", "wallpaper", "opacity", "brightness", "scrim", "oled", "alpha", "font", "size", "spacing")) {
             SettingsCategoryCard(
                 title = "Appearance",

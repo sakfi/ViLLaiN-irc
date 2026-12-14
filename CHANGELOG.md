@@ -2,6 +2,23 @@
 
 All notable changes to **ViLLaiN Irc Android** are documented in this file.
 
+## [v1.3.0] - 2026-12-14
+
+### Added
+- **V-Colors Studio (`V-Colors` Native Kotlin/Compose Port):**
+  - **91-Preset Color & Frame Catalog (`VColorsPresets.kt`):** 6 algorithmic text transformers (`[B][L][O][C][K]`, `Random-Color`, `Ascii`, `Confusion`, `Black-White`, `Matrix`) plus 85 curated OLED-friendly decorative frames across Classic, KooL, Design, ColorZ, Saku, and AriF collections.
+  - **80 Emotion & BDCHAT/Banglish Shortcuts (`VColorsEmotions.kt`):** Toggleable Classic IRC (`34`) and BDCHAT/Banglish (`46`) packs expanded inline on outgoing messages.
+  - **Channel Nick Auto-Wrapper & Local Preview (`VColorsEngine.kt`):** Wraps mentioned channel nicks with custom prefix/suffix + optional op/voice rank prefix, includes `/testcolor` local preview command, and enforces a 400-byte UTF-8 IRC safety fallback.
+  - **4-Tab Material 3 `VColorsStudioSheet`:** Live dark chat preview, Normal FG/BG/Bold/Underline/Affix builder, Preset browser, Nick Wrapper, and Emotions toggles—accessible from both the chat composer palette toggle and **Settings → Appearance**.
+
+### Fixed
+- **Strict PM Buffer Event Isolation:**
+  - Atomically captured affected member channels on `QUIT` and `NICK` inside `IrcStateTracker` (`onUserQuit`, `onNickChanged`) and propagated `affectedChannels` through `IrcEventBus` and `IrcConnectionClient`.
+  - Routed third-party `QUIT`, `NICK`, `JOIN`, `PART`, `KICK`, `MODE`, and `TOPIC` events strictly to matching `#`/`&` member channel buffers so unrelated server activity never leaks into open PM/query windows.
+  - Added peer-only `QUIT`/`NICK` notices in open PM buffers and seamless PM buffer migration (`renamePmBuffer`) when a PM peer changes nickname.
+
+---
+
 ## [v1.2.2] - 2026-12-13
 
 ### Added

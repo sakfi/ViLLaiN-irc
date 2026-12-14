@@ -8,6 +8,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.villain.mirc.core.formatting.MircFormatter
+import com.villain.mirc.core.formatting.VColorsConfig
+import com.villain.mirc.core.formatting.VColorsMode
 import com.villain.mirc.core.irc.client.IrcConnectionManager
 import com.villain.mirc.core.irc.dcc.DccTransferItem
 import com.villain.mirc.core.irc.dcc.DccTransferManager
@@ -253,6 +255,8 @@ class MainViewModel @Inject constructor(
     fun reconnectServer(serverId: Long) = chatBuffers.reconnectServer(serverId)
     fun shutdownAndExit(onReadyToExit: () -> Unit) = chatBuffers.shutdownAndExit(onReadyToExit)
     fun sendUserInput(bufferName: String, rawText: String) = chatBuffers.sendUserInput(bufferName, rawText)
+    fun emitVColorsTestPreview(sampleText: String = "ViLLaiN mIRC V-Colors") =
+        chatBuffers.emitVColorsTestPreview(sampleText)
     fun toggleAway() = chatBuffers.toggleAway()
     fun buildChannelActionState(channel: String): ChannelActionState = chatBuffers.buildChannelActionState(channel)
     fun handleChannelAction(channel: String, action: ChannelAction) = chatBuffers.handleChannelAction(channel, action)
@@ -340,6 +344,46 @@ class MainViewModel @Inject constructor(
     fun setDecorEnabled(enabled: Boolean) = serverSettings.setDecorEnabled(enabled)
     fun setDecorBold(enabled: Boolean) = serverSettings.setDecorBold(enabled)
     fun setDecorUnderline(enabled: Boolean) = serverSettings.setDecorUnderline(enabled)
+    fun setVColorsEnabled(enabled: Boolean) = serverSettings.setVColorsEnabled(enabled)
+    fun updateVColors(
+        enabled: Boolean? = null,
+        mode: String? = null,
+        selectedPresetId: String? = null,
+        fg: Int? = null,
+        bg: Int? = null,
+        clearBg: Boolean = false,
+        bold: Boolean? = null,
+        underline: Boolean? = null,
+        italic: Boolean? = null,
+        textPrefix: String? = null,
+        textSuffix: String? = null,
+        nickWrapEnabled: Boolean? = null,
+        nickIncludeRank: Boolean? = null,
+        nickPrefix: String? = null,
+        nickSuffix: String? = null,
+        emotionsClassicEnabled: Boolean? = null,
+        emotionsBdchatEnabled: Boolean? = null,
+        matrixOled: Boolean? = null,
+    ) = serverSettings.updateVColors(
+        enabled = enabled,
+        mode = mode,
+        selectedPresetId = selectedPresetId,
+        fg = fg,
+        bg = bg,
+        clearBg = clearBg,
+        bold = bold,
+        underline = underline,
+        italic = italic,
+        textPrefix = textPrefix,
+        textSuffix = textSuffix,
+        nickWrapEnabled = nickWrapEnabled,
+        nickIncludeRank = nickIncludeRank,
+        nickPrefix = nickPrefix,
+        nickSuffix = nickSuffix,
+        emotionsClassicEnabled = emotionsClassicEnabled,
+        emotionsBdchatEnabled = emotionsBdchatEnabled,
+        matrixOled = matrixOled,
+    )
     fun setDefenseFlags(
         udsEnabled: Boolean? = null,
         floodEnabled: Boolean? = null,
@@ -432,3 +476,23 @@ class MainViewModel @Inject constructor(
         }
     }
 }
+
+fun UserPreferencesSnapshot.toVColorsConfig(): VColorsConfig = VColorsConfig(
+    enabled = vColorsEnabled,
+    mode = runCatching { VColorsMode.valueOf(vColorsMode) }.getOrDefault(VColorsMode.NORMAL),
+    selectedPresetId = vColorsSelectedPresetId,
+    fg = vColorsFg,
+    bg = vColorsBg,
+    bold = vColorsBold,
+    underline = vColorsUnderline,
+    italic = vColorsItalic,
+    textPrefix = vColorsTextPrefix,
+    textSuffix = vColorsTextSuffix,
+    nickWrapEnabled = vColorsNickWrapEnabled,
+    nickIncludeRank = vColorsNickIncludeRank,
+    nickPrefix = vColorsNickPrefix,
+    nickSuffix = vColorsNickSuffix,
+    emotionsClassicEnabled = vColorsEmotionsClassicEnabled,
+    emotionsBdchatEnabled = vColorsEmotionsBdchatEnabled,
+    matrixOledVariant = vColorsMatrixOled,
+)

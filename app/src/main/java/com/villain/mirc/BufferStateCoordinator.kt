@@ -69,6 +69,12 @@ internal class BufferStateCoordinator(
 
     fun tabsFor(serverId: Long): List<BufferTabItem> = _buffersByServer.value[serverId].orEmpty()
 
+    fun hasOpenBuffer(serverId: Long, name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return false
+        return _buffersByServer.value[serverId].orEmpty().any { it.name.equals(trimmed, ignoreCase = true) }
+    }
+
     fun isExplicitlyCleared(serverId: Long, bufferName: String): Boolean {
         if (bufferName.isBlank()) return false
         return BufferKey.of(serverId, bufferName) in clearedAtMillis
@@ -316,7 +322,233 @@ internal class BufferStateCoordinator(
         }
     }
 
+    /**
+     * Routes an incoming IRC QUIT event:
+     * - Channel buffers (`#`/`&`): appends `"*** <nick> quit (<reason>)"` ONLY to open channel
+     *   buffers where [nick] was actually a member ([affectedChannels]).
+     * - Private Message buffers: appends the quit notice ONLY to an open PM buffer whose peer
+     *   matches [nick] (case-insensitive). Never leaks third-party quits into unrelated PM windows.
+     */
+    fun onUserQuit(
+        serverId: Long,
+        nick: String,
+        reason: String,
+        affectedChannels: Collection<String>,
+        timestampMillis: Long = System.currentTimeMillis(),
+        maxLines: Int = 500,
+    ) {
+        val openTabs = _buffersByServer.value[serverId].orEmpty()
+        if (openTabs.isEmpty()) return
+
+        val affectedChanKeys = affectedChannels
+            .asSequence()
+            .filter { BufferKey.isChannel(it) }
+            .map { BufferKey.normalize(it) }
+            .toSet()
+
+        val content = "*** $nick quit ($reason)"
+        for (tab in openTabs) {
+            val shouldDeliver = when {
+                BufferKey.isChannel(tab.name) -> BufferKey.normalize(tab.name) in affectedChanKeys
+                BufferKey.isPm(tab.name) -> tab.name.equals(nick, ignoreCase = true)
+                else -> false
+            }
+            if (shouldDeliver) {
+                appendLine(
+                    serverId = serverId,
+                    bufferName = tab.name,
+                    sender = nick,
+                    content = content,
+                    type = "QUIT",
+                    ts = timestampMillis,
+                    maxLines = maxLines,
+                    incrementUnreadIfInactive = false,
+                )
+            }
+        }
+    }
+
+    /**
+     * Routes an incoming IRC NICK change event:
+     * - Channel buffers (`#`/`&`): appends `"*** <oldNick> is now known as <newNick>"` ONLY to
+     *   open channel buffers where the user was a member ([affectedChannels]).
+     * - Private Message buffers: NEVER leaks third-party nick changes. Only when an open PM buffer
+     *   matches [oldNick] (case-insensitive), migrates/renames that PM buffer to [newNick] and
+     *   appends the nick-change notice there.
+     * - When [isSelf] and no open channel buffer received the notice, writes it to Status (`""`).
+     */
+    fun onNickChanged(
+        serverId: Long,
+        oldNick: String,
+        newNick: String,
+        affectedChannels: Collection<String>,
+        timestampMillis: Long = System.currentTimeMillis(),
+        isSelf: Boolean = false,
+        maxLines: Int = 500,
+    ) {
+        val openTabs = _buffersByServer.value[serverId].orEmpty()
+        val affectedChanKeys = affectedChannels
+            .asSequence()
+            .filter { BufferKey.isChannel(it) }
+            .map { BufferKey.normalize(it) }
+            .toSet()
+
+        val content = "*** $oldNick is now known as $newNick"
+        var deliveredToChannel = false
+
+        for (tab in openTabs) {
+            if (BufferKey.isChannel(tab.name) && BufferKey.normalize(tab.name) in affectedChanKeys) {
+                deliveredToChannel = true
+                appendLine(
+                    serverId = serverId,
+                    bufferName = tab.name,
+                    sender = oldNick,
+                    content = content,
+                    type = "NOTICE",
+                    ts = timestampMillis,
+                    maxLines = maxLines,
+                    incrementUnreadIfInactive = false,
+                )
+            }
+        }
+
+        val matchingPm = openTabs.firstOrNull {
+            BufferKey.isPm(it.name) && it.name.equals(oldNick, ignoreCase = true)
+        }
+        if (matchingPm != null) {
+            val migratedTarget = renamePmBuffer(serverId, matchingPm.name, newNick, maxLines)
+            appendLine(
+                serverId = serverId,
+                bufferName = migratedTarget,
+                sender = oldNick,
+                content = content,
+                type = "NOTICE",
+                ts = timestampMillis,
+                maxLines = maxLines,
+                incrementUnreadIfInactive = false,
+            )
+        } else if (isSelf && !deliveredToChannel) {
+            appendLine(
+                serverId = serverId,
+                bufferName = BufferKey.STATUS_BUFFER,
+                sender = oldNick,
+                content = content,
+                type = "NOTICE",
+                ts = timestampMillis,
+                maxLines = maxLines,
+                incrementUnreadIfInactive = false,
+            )
+        }
+    }
+
+    /**
+     * Seamlessly migrates an open PM buffer from [oldNick] to [newNick] when the PM peer changes
+     * their nickname, preserving message history, unread count, and active buffer selection.
+     */
+    fun renamePmBuffer(
+        serverId: Long,
+        oldNick: String,
+        newNick: String,
+        maxLines: Int = 500,
+    ): String {
+        val trimmedNew = newNick.trim()
+        if (trimmedNew.isEmpty() || !BufferKey.isPm(trimmedNew)) return oldNick
+
+        val oldNorm = BufferKey.normalize(oldNick)
+        val newNorm = BufferKey.normalize(trimmedNew)
+        val clampedMax = maxLines.coerceIn(100, 5000)
+
+        // Case-only rename (same normalized key)
+        if (oldNorm == newNorm) {
+            _buffersByServer.update { map ->
+                val list = map[serverId].orEmpty()
+                map + (serverId to list.map { tab ->
+                    if (BufferKey.isPm(tab.name) && tab.name.equals(oldNick, ignoreCase = true)) {
+                        tab.copy(name = trimmedNew)
+                    } else {
+                        tab
+                    }
+                })
+            }
+            if (_activeBufferByServer.value[serverId].equals(oldNick, ignoreCase = true)) {
+                _activeBufferByServer.update { it + (serverId to trimmedNew) }
+            }
+            return trimmedNew
+        }
+
+        val oldBufKey = BufferKey(serverId, oldNorm)
+        val newBufKey = BufferKey(serverId, newNorm)
+        val wasActive = _activeBufferByServer.value[serverId].equals(oldNick, ignoreCase = true)
+
+        if (hydratedBuffers.remove(oldBufKey)) {
+            hydratedBuffers.add(newBufKey)
+        }
+        clearedAtMillis.remove(oldBufKey)?.let { ts ->
+            val existingCutoff = clearedAtMillis[newBufKey]
+            if (existingCutoff == null || ts > existingCutoff) {
+                clearedAtMillis[newBufKey] = ts
+            }
+        }
+
+        // Migrate / merge messages
+        _messagesByServerAndBuffer.update { outer ->
+            val serverMap = outer[serverId].orEmpty()
+            val oldLines = serverMap[oldNorm].orEmpty().map { it.copy(bufferName = trimmedNew) }
+            val existingNewLines = serverMap[newNorm].orEmpty()
+            val merged = when {
+                oldLines.isEmpty() -> existingNewLines
+                existingNewLines.isEmpty() -> oldLines
+                else -> (existingNewLines + oldLines)
+                    .sortedBy { it.timestampMillis }
+                    .takeLast(clampedMax)
+            }
+            val updatedServerMap = (serverMap - oldNorm) + (newNorm to merged)
+            outer + (serverId to updatedServerMap)
+        }
+
+        // Migrate unread counts
+        var mergedUnread = 0
+        _unreadCounts.update { counts ->
+            val oldUnread = counts[oldBufKey] ?: 0
+            val existingNewUnread = counts[newBufKey] ?: 0
+            mergedUnread = if (wasActive) 0 else (oldUnread + existingNewUnread)
+            val withoutOld = counts - oldBufKey
+            if (mergedUnread > 0) withoutOld + (newBufKey to mergedUnread) else (withoutOld - newBufKey)
+        }
+
+        // Update tabs (deduplicating if a tab for newNick already existed)
+        _buffersByServer.update { map ->
+            val list = map[serverId].orEmpty()
+            val alreadyHasNew = list.any { BufferKey.isPm(it.name) && it.name.equals(trimmedNew, ignoreCase = true) }
+            val updated = if (alreadyHasNew) {
+                list.mapNotNull { tab ->
+                    when {
+                        BufferKey.isPm(tab.name) && tab.name.equals(oldNick, ignoreCase = true) -> null
+                        BufferKey.isPm(tab.name) && tab.name.equals(trimmedNew, ignoreCase = true) ->
+                            tab.copy(name = trimmedNew, unreadCount = mergedUnread)
+                        else -> tab
+                    }
+                }
+            } else {
+                list.map { tab ->
+                    if (BufferKey.isPm(tab.name) && tab.name.equals(oldNick, ignoreCase = true)) {
+                        tab.copy(name = trimmedNew, unreadCount = mergedUnread)
+                    } else {
+                        tab
+                    }
+                }
+            }
+            map + (serverId to updated)
+        }
+
+        if (wasActive) {
+            _activeBufferByServer.update { it + (serverId to trimmedNew) }
+        }
+        return trimmedNew
+    }
+
     fun updateTopic(serverId: Long, channel: String, topic: String) {
+        if (!BufferKey.isChannel(channel)) return
         _buffersByServer.update { map ->
             val list = map[serverId].orEmpty()
             val updated = list.map {

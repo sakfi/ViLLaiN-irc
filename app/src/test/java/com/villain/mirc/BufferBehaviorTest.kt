@@ -1,5 +1,6 @@
 package com.villain.mirc
 
+import com.villain.mirc.core.irc.state.IrcStateTracker
 import com.villain.mirc.core.storage.db.entity.ChatMessageEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -417,5 +418,183 @@ class BufferBehaviorTest {
         )
         assertEquals(1, coordinator.messagesFor(serverId, channel).size)
         assertEquals("Fresh message after clear", coordinator.messagesFor(serverId, channel)[0].content)
+    }
+
+    @Test
+    fun thirdPartyQuit_appearsInMemberChannelOnlyAndNeverLeaksIntoPmBuffer() {
+        val tracker = IrcStateTracker()
+        val coordinator = BufferStateCoordinator(initialLocalMsgId = 3_000L)
+        val serverId = 1L
+
+        // Join #bangladesh and #tech; DecentM_UK is only in #bangladesh
+        tracker.onJoin(serverId, "#bangladesh", "Vill_User")
+        tracker.onJoin(serverId, "#bangladesh", "DecentM_UK")
+        tracker.onJoin(serverId, "#bangladesh", "OzGal")
+        tracker.onJoin(serverId, "#tech", "Vill_User")
+        tracker.onJoin(serverId, "#tech", "Salman-USA")
+
+        coordinator.ensureBuffer(serverId, "#bangladesh")
+        coordinator.ensureBuffer(serverId, "#tech")
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = "Vill_User",
+            senderNick = "OzGal",
+            message = "Hey there!",
+            isAction = false,
+            timestampMillis = 10_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+        // Focus OzGal PM so active buffer is the PM window
+        coordinator.selectBuffer(serverId, "OzGal")
+        assertEquals("OzGal", coordinator.activeBufferFor(serverId))
+
+        // Third-party DecentM_UK quits
+        val affected = tracker.onQuit(serverId, "DecentM_UK")
+        assertEquals(listOf("#bangladesh"), affected)
+        coordinator.onUserQuit(
+            serverId = serverId,
+            nick = "DecentM_UK",
+            reason = "Ping timeout",
+            affectedChannels = affected,
+            timestampMillis = 11_000L,
+        )
+
+        // Third-party Salman-USA quits (only in #tech)
+        val salmanAffected = tracker.onQuit(serverId, "Salman-USA")
+        coordinator.onUserQuit(
+            serverId = serverId,
+            nick = "Salman-USA",
+            reason = "Quit: leaving",
+            affectedChannels = salmanAffected,
+            timestampMillis = 12_000L,
+        )
+
+        // DecentM_UK quit appears ONLY in #bangladesh
+        val bdLines = coordinator.messagesFor(serverId, "#bangladesh")
+        assertEquals(1, bdLines.size)
+        assertEquals("QUIT", bdLines[0].messageType)
+        assertEquals("*** DecentM_UK quit (Ping timeout)", bdLines[0].content)
+
+        // Salman-USA quit appears ONLY in #tech
+        val techLines = coordinator.messagesFor(serverId, "#tech")
+        assertEquals(1, techLines.size)
+        assertEquals("*** Salman-USA quit (Quit: leaving)", techLines[0].content)
+
+        // OzGal PM buffer must NEVER contain third-party quit events
+        val pmLines = coordinator.messagesFor(serverId, "OzGal")
+        assertEquals(1, pmLines.size)
+        assertEquals("Hey there!", pmLines[0].content)
+    }
+
+    @Test
+    fun pmPeerQuit_notifiesMatchingPmBufferAndMemberChannels() {
+        val tracker = IrcStateTracker()
+        val coordinator = BufferStateCoordinator(initialLocalMsgId = 4_000L)
+        val serverId = 1L
+
+        tracker.onJoin(serverId, "#bangladesh", "Vill_User")
+        tracker.onJoin(serverId, "#bangladesh", "OzGal")
+        tracker.onJoin(serverId, "#other", "Vill_User")
+
+        coordinator.ensureBuffer(serverId, "#bangladesh")
+        coordinator.ensureBuffer(serverId, "#other")
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = "Vill_User",
+            senderNick = "OzGal",
+            message = "Talk soon!",
+            isAction = false,
+            timestampMillis = 10_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+        coordinator.selectBuffer(serverId, "OzGal")
+
+        // OzGal itself quits (different casing to verify case-insensitive PM match)
+        val affected = tracker.onQuit(serverId, "ozgal")
+        assertEquals(listOf("#bangladesh"), affected)
+        coordinator.onUserQuit(
+            serverId = serverId,
+            nick = "ozgal",
+            reason = "Client exited",
+            affectedChannels = affected,
+            timestampMillis = 15_000L,
+        )
+
+        // OzGal PM buffer receives the quit notice
+        val pmLines = coordinator.messagesFor(serverId, "OzGal")
+        assertEquals(2, pmLines.size)
+        assertEquals("QUIT", pmLines[1].messageType)
+        assertEquals("*** ozgal quit (Client exited)", pmLines[1].content)
+
+        // #bangladesh (where OzGal was a member) also receives the quit notice
+        val bdLines = coordinator.messagesFor(serverId, "#bangladesh")
+        assertEquals(1, bdLines.size)
+        assertEquals("*** ozgal quit (Client exited)", bdLines[0].content)
+
+        // #other (where OzGal was NOT a member) receives nothing
+        assertTrue(coordinator.messagesFor(serverId, "#other").isEmpty())
+    }
+
+    @Test
+    fun nickChange_isolatesThirdPartyFromPmAndMigratesMatchingPmTarget() {
+        val tracker = IrcStateTracker()
+        val coordinator = BufferStateCoordinator(initialLocalMsgId = 5_000L)
+        val serverId = 1L
+
+        tracker.onJoin(serverId, "#bangladesh", "Vill_User")
+        tracker.onJoin(serverId, "#bangladesh", "WebUser519")
+        tracker.onJoin(serverId, "#bangladesh", "OzGal")
+        tracker.onJoin(serverId, "#other", "Vill_User")
+
+        coordinator.ensureBuffer(serverId, "#bangladesh")
+        coordinator.ensureBuffer(serverId, "#other")
+        coordinator.onIncomingPrivMsg(
+            serverId = serverId,
+            target = "Vill_User",
+            senderNick = "OzGal",
+            message = "BRB changing nick",
+            isAction = false,
+            timestampMillis = 10_000L,
+            currentNick = "Vill_User",
+            maxLines = 500,
+        )
+        coordinator.selectBuffer(serverId, "OzGal")
+
+        // Third-party nick change must NOT leak into OzGal PM or #other
+        val webAffected = tracker.onNickChange(serverId, "WebUser519", "CoolGuest", isSelf = false)
+        assertEquals(listOf("#bangladesh"), webAffected)
+        coordinator.onNickChanged(
+            serverId = serverId,
+            oldNick = "WebUser519",
+            newNick = "CoolGuest",
+            affectedChannels = webAffected,
+            timestampMillis = 11_000L,
+        )
+        assertEquals(1, coordinator.messagesFor(serverId, "OzGal").size)
+        assertEquals(1, coordinator.messagesFor(serverId, "#bangladesh").size)
+        assertEquals("*** WebUser519 is now known as CoolGuest", coordinator.messagesFor(serverId, "#bangladesh")[0].content)
+        assertTrue(coordinator.messagesFor(serverId, "#other").isEmpty())
+
+        // PM peer OzGal changes nick -> PM buffer seamlessly migrates to OzGal_Away
+        val peerAffected = tracker.onNickChange(serverId, "OzGal", "OzGal_Away", isSelf = false)
+        coordinator.onNickChanged(
+            serverId = serverId,
+            oldNick = "OzGal",
+            newNick = "OzGal_Away",
+            affectedChannels = peerAffected,
+            timestampMillis = 12_000L,
+        )
+
+        assertEquals("OzGal_Away", coordinator.activeBufferFor(serverId))
+        assertTrue(coordinator.tabsFor(serverId).any { it.name == "OzGal_Away" })
+        assertFalse(coordinator.tabsFor(serverId).any { it.name.equals("OzGal", ignoreCase = true) })
+        val migratedLines = coordinator.messagesFor(serverId, "OzGal_Away")
+        assertEquals(2, migratedLines.size)
+        assertEquals("BRB changing nick", migratedLines[0].content)
+        assertEquals("*** OzGal is now known as OzGal_Away", migratedLines[1].content)
+        assertEquals(2, coordinator.messagesFor(serverId, "#bangladesh").size)
+        assertEquals("*** OzGal is now known as OzGal_Away", coordinator.messagesFor(serverId, "#bangladesh")[1].content)
     }
 }

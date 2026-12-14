@@ -139,6 +139,7 @@ fun VillainShellScreen(
     var logSearchChannelFilter by remember { mutableStateOf<String?>(null) }
     var showDccSheet by remember { mutableStateOf(false) }
     var showScriptManager by remember { mutableStateOf(false) }
+    var showVColorsStudio by remember { mutableStateOf(false) }
     var showRadar by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var openServersOnSettingsStart by remember { mutableStateOf(false) }
@@ -182,6 +183,7 @@ fun VillainShellScreen(
             },
             onOpenDccTransfers = { showDccSheet = true },
             onOpenScriptManager = { showScriptManager = true },
+            onOpenVColorsStudio = { showVColorsStudio = true },
             onClose = {
                 showSettings = false
                 openServersOnSettingsStart = false
@@ -215,6 +217,7 @@ fun VillainShellScreen(
                                 showRadar = false
                                 actions.onSelectBuffer(targetBuf)
                             },
+                            onOpenVColorsStudio = { showVColorsStudio = true },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -412,6 +415,14 @@ fun VillainShellScreen(
             stateSources = stateSources,
             actions = actions,
             onDismiss = { showScriptManager = false },
+        )
+    }
+
+    if (showVColorsStudio) {
+        VColorsStudioSheetHost(
+            stateSources = stateSources,
+            actions = actions,
+            onDismiss = { showVColorsStudio = false },
         )
     }
 
@@ -628,6 +639,7 @@ private fun ChatPaneHost(
     onPendingInsertConsumed: () -> Unit,
     onNickClicked: (String) -> Unit,
     onOpenBuffer: (String) -> Unit,
+    onOpenVColorsStudio: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val prefs by stateSources.preferences.collectAsStateWithLifecycle()
@@ -681,6 +693,9 @@ private fun ChatPaneHost(
         selectedNetworkName = shellState.selectedNetworkName,
         pendingInsertText = pendingInsertText,
         onPendingInsertConsumed = onPendingInsertConsumed,
+        vColorsEnabled = prefs.vColorsEnabled,
+        onToggleVColors = { actions.onSetVColorsEnabled(!prefs.vColorsEnabled) },
+        onOpenVColorsStudio = onOpenVColorsStudio,
         modifier = modifier,
     )
 }
@@ -838,6 +853,7 @@ private fun SettingsPaneHost(
     onOpenDefenseRadar: () -> Unit,
     onOpenDccTransfers: () -> Unit,
     onOpenScriptManager: () -> Unit,
+    onOpenVColorsStudio: () -> Unit,
     onClose: () -> Unit,
 ) {
     val prefs by stateSources.preferences.collectAsStateWithLifecycle()
@@ -860,6 +876,7 @@ private fun SettingsPaneHost(
             onOpenDefenseRadar = onOpenDefenseRadar,
             onOpenDccTransfers = onOpenDccTransfers,
             onOpenScriptManager = onOpenScriptManager,
+            onOpenVColorsStudio = onOpenVColorsStudio,
         )
     }
 
@@ -1025,6 +1042,22 @@ private fun ScriptManagerSheetHost(
         onSaveScriptSource = actions.onSaveMslScriptSource,
         onDeleteScript = actions.onDeleteMslScript,
         onClearConsole = actions.onClearMslConsole,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun VColorsStudioSheetHost(
+    stateSources: ShellStateSources,
+    actions: ShellActions,
+    onDismiss: () -> Unit,
+) {
+    val prefs by stateSources.preferences.collectAsStateWithLifecycle()
+
+    VColorsStudioSheet(
+        prefs = prefs,
+        onUpdateVColors = actions.onUpdateVColors,
+        onTestInActiveChat = actions.onTestVColorsInChat,
         onDismiss = onDismiss,
     )
 }

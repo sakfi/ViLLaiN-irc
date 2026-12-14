@@ -173,6 +173,7 @@ data class SettingsCallbacks(
     val onOpenScriptManager: () -> Unit,
     val onOpenDefenseRadar: () -> Unit,
     val onOpenDccTransfers: () -> Unit,
+    val onOpenVColorsStudio: () -> Unit = {},
     val onCheckForUpdates: () -> Unit,
     val onDownloadUpdate: (UpdateState.UpdateAvailable) -> Unit,
     val onInstallUpdate: (Uri) -> Unit,
@@ -202,6 +203,7 @@ private val BUILT_IN_ALIASES = listOf(
     "/ctcp <nick> <cmd> [args]" to "Send CTCP request (PING, VERSION, TIME, FINGER)",
     "/query <nick>" to "Open private message buffer",
     "/raw <line>" to "Send raw IRC protocol line",
+    "/testcolor [text]" to "Preview V-Colors styling locally without sending",
 )
 
 @OptIn(ExperimentalMaterial3Api::class)

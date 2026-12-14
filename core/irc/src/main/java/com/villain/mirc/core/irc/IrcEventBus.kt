@@ -128,6 +128,7 @@ sealed interface IrcEvent {
         override val serverId: Long,
         val nick: String,
         val reason: String,
+        val channels: List<String> = emptyList(),
         override val timestampMillis: Long = System.currentTimeMillis(),
     ) : IrcEvent
 
@@ -144,6 +145,7 @@ sealed interface IrcEvent {
         override val serverId: Long,
         val oldNick: String,
         val newNick: String,
+        val channels: List<String> = emptyList(),
         override val timestampMillis: Long = System.currentTimeMillis(),
     ) : IrcEvent
 

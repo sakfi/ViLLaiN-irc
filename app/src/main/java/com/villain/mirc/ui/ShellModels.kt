@@ -88,6 +88,9 @@ data class ShellActions(
     val onDownloadUpdate: (UpdateState.UpdateAvailable) -> Unit,
     val onInstallUpdate: (Uri) -> Unit,
     val onDismissUpdatePopup: (dismissTag: String?) -> Unit,
+    val onSetVColorsEnabled: (Boolean) -> Unit = {},
+    val onUpdateVColors: (VColorsUpdatePayload) -> Unit = {},
+    val onTestVColorsInChat: (String) -> Unit = {},
     val onExitApp: () -> Unit,
 )
 
