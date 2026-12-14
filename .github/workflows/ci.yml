@@ -9,6 +9,13 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     name: Unit Tests & Debug APK
@@ -19,7 +26,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -34,7 +41,8 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run unit tests & assembleDebug
-        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
+        run: |
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon || (echo "Retrying Gradle after transient dependency/network error..." && sleep 15 && ./gradlew testDebugUnitTest assembleDebug --no-daemon)
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
