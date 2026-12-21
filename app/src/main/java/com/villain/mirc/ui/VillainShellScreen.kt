@@ -113,8 +113,11 @@ import com.villain.mirc.feature.chat.LogSearchSheet
 import com.villain.mirc.feature.chat.NickAction
 import com.villain.mirc.feature.chat.NickActionPayload
 import com.villain.mirc.feature.chat.NickActionSheet
+import com.villain.mirc.feature.chat.RightSideNicklistDragState
 import com.villain.mirc.feature.chat.RightSideNicklistDrawer
 import com.villain.mirc.feature.chat.ScriptManagerSheet
+import com.villain.mirc.feature.chat.rememberRightSideNicklistDragState
+import com.villain.mirc.feature.chat.rightEdgeNicklistSwipe
 import com.villain.mirc.feature.defense.DefenseRadarScreen
 import com.villain.mirc.update.GitHubReleaseParser
 import com.villain.mirc.update.UpdateState
@@ -291,41 +294,17 @@ fun VillainShellScreen(
                     ModalDrawerSheet(modifier = Modifier.width(300.dp)) { sidebar() }
                 },
             ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    Scaffold(
-                        topBar = {
-                            TopAppBar(
-                                title = { topBarTitle() },
-                                navigationIcon = {
-                                    if (showRadar) {
-                                        IconButton(onClick = { showRadar = false }) {
-                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Chat")
-                                        }
-                                    } else {
-                                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                            Icon(Icons.Default.Menu, contentDescription = "Channels")
-                                        }
-                                    }
-                                },
-                                actions = { topBarActions() },
-                            )
-                        },
-                    ) { innerPadding ->
-                        Box(
-                            modifier = Modifier
-                                .padding(innerPadding)
-                                .consumeWindowInsets(innerPadding)
-                                .imePadding()
-                                .fillMaxSize(),
-                        ) { contentBody() }
-                    }
-
-                    RightSideNicklistOverlayHost(
-                        stateSources = stateSources,
-                        onDismiss = { actions.onSetNicklistOpen(false) },
-                        onNickClick = { nick -> selectedNickForAction = nick },
-                    )
-                }
+                CompactShellContentHost(
+                    stateSources = stateSources,
+                    showRadar = showRadar,
+                    topBarTitle = topBarTitle,
+                    topBarActions = topBarActions,
+                    contentBody = contentBody,
+                    onCloseRadar = { showRadar = false },
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onSetNicklistOpen = actions.onSetNicklistOpen,
+                    onNickClick = { nick -> selectedNickForAction = nick },
+                )
             }
         } else {
             Scaffold(
@@ -744,9 +723,80 @@ private fun NicklistToggleIconButtonHost(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CompactShellContentHost(
+    stateSources: ShellStateSources,
+    showRadar: Boolean,
+    topBarTitle: @Composable () -> Unit,
+    topBarActions: @Composable () -> Unit,
+    contentBody: @Composable () -> Unit,
+    onCloseRadar: () -> Unit,
+    onOpenDrawer: () -> Unit,
+    onSetNicklistOpen: (Boolean) -> Unit,
+    onNickClick: (String) -> Unit,
+) {
+    val dragState = rememberRightSideNicklistDragState()
+    val isNicklistOpen by stateSources.isNicklistOpen.collectAsStateWithLifecycle()
+    val isChannelActiveFlow = remember(stateSources) {
+        stateSources.activeBuffer.map { BufferKey.isChannel(it) }.distinctUntilChanged()
+    }
+    val isChannelActive by isChannelActiveFlow.collectAsStateWithLifecycle(initialValue = false)
+
+    LaunchedEffect(isChannelActive) {
+        if (!isChannelActive && isNicklistOpen) {
+            onSetNicklistOpen(false)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { topBarTitle() },
+                    navigationIcon = {
+                        if (showRadar) {
+                            IconButton(onClick = onCloseRadar) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Chat")
+                            }
+                        } else {
+                            IconButton(onClick = onOpenDrawer) {
+                                Icon(Icons.Default.Menu, contentDescription = "Channels")
+                            }
+                        }
+                    },
+                    actions = { topBarActions() },
+                )
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .imePadding()
+                    .fillMaxSize()
+                    .rightEdgeNicklistSwipe(
+                        enabled = !showRadar && isChannelActive,
+                        isOpen = isNicklistOpen,
+                        dragState = dragState,
+                        onOpen = { onSetNicklistOpen(true) },
+                    ),
+            ) { contentBody() }
+        }
+
+        RightSideNicklistOverlayHost(
+            stateSources = stateSources,
+            dragState = dragState,
+            onDismiss = { onSetNicklistOpen(false) },
+            onNickClick = onNickClick,
+        )
+    }
+}
+
 @Composable
 private fun RightSideNicklistOverlayHost(
     stateSources: ShellStateSources,
+    dragState: RightSideNicklistDragState,
     onDismiss: () -> Unit,
     onNickClick: (String) -> Unit,
 ) {
@@ -759,6 +809,7 @@ private fun RightSideNicklistOverlayHost(
     RightSideNicklistDrawer(
         visible = isNicklistOpen,
         onDismiss = onDismiss,
+        dragState = dragState,
     ) {
         NicklistPaneHost(
             stateSources = stateSources,
@@ -940,6 +991,10 @@ private fun NickActionSheetHost(
             when (payload.action) {
                 NickAction.MENTION -> onMentionInsert("${nickContext.cleanNick}${prefs.nickCompleteSuffix}")
                 NickAction.DCC_SEND -> actions.onSendPassiveDcc(nickContext.cleanNick)
+                NickAction.QUERY -> {
+                    actions.onSetNicklistOpen(false)
+                    actions.onNickAction(nick, activeBuffer, payload)
+                }
                 else -> actions.onNickAction(nick, activeBuffer, payload)
             }
         },

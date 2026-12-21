@@ -121,15 +121,16 @@ class LiveBufferStore @Inject constructor(
         coordinator.ensureBuffer(serverId, name)
 
     /**
-     * Selects [name] on [serverId] without clearing or resetting any other buffers, and
-     * backfills persisted Room logs for both channel and PM buffers cleanly without overwriting
-     * live lines.
+     * Selects [name] on [serverId] without clearing or resetting any other buffers.
+     * Backfills persisted Room logs strictly for PM/query buffers so PM history survives quits
+     * and restarts while channels stay fresh on quit/part/rejoin and preserve live in-memory
+     * messages during an active session.
      */
     fun selectBuffer(serverId: Long, name: String, forceRoomBackfill: Boolean = true): String {
         val canonical = coordinator.selectBuffer(serverId, name)
-        if (canonical.isNotBlank() &&
+        if (BufferKey.isPm(canonical) &&
             !coordinator.isExplicitlyCleared(serverId, canonical) &&
-            (forceRoomBackfill || coordinator.shouldHydrateBuffer(serverId, canonical))
+            (forceRoomBackfill || coordinator.shouldHydratePm(serverId, canonical))
         ) {
             hydrateBufferFromRoom(serverId, canonical)
         }
@@ -151,27 +152,29 @@ class LiveBufferStore @Inject constructor(
     }
 
     /**
-     * Called when the app returns to the foreground so the currently visible channel or PM
-     * catches up with any persisted Room logs without overwriting live lines.
+     * Called when the app returns to the foreground so an active PM buffer catches up with any
+     * persisted Room logs without overwriting live lines. Channel buffers rely strictly on live
+     * in-memory state in [LiveBufferStore] and never backfill old Room logs.
      */
     fun hydrateActiveBufferIfNeeded() {
         val sid = activeServerId()
         val buf = coordinator.activeBufferFor(sid)
-        if (sid > 0L && buf.isNotBlank() && !coordinator.isExplicitlyCleared(sid, buf)) {
+        if (sid > 0L && BufferKey.isPm(buf) && !coordinator.isExplicitlyCleared(sid, buf)) {
             hydrateBufferFromRoom(sid, buf)
         }
     }
 
     fun hydrateBufferFromRoom(serverId: Long, bufferName: String) {
-        if (bufferName.isBlank() || coordinator.isExplicitlyCleared(serverId, bufferName)) return
+        if (!BufferKey.isPm(bufferName) || coordinator.isExplicitlyCleared(serverId, bufferName)) return
         applicationScope.launch {
             hydrateBufferFromRoomSuspend(serverId, bufferName)
         }
     }
 
     suspend fun hydrateBufferFromRoomSuspend(serverId: Long, bufferName: String) {
-        if (bufferName.isBlank() || coordinator.isExplicitlyCleared(serverId, bufferName)) return
+        if (!BufferKey.isPm(bufferName) || coordinator.isExplicitlyCleared(serverId, bufferName)) return
         val canonical = coordinator.resolveCanonicalName(serverId, bufferName)
+        if (!BufferKey.isPm(canonical)) return
         val maxLines = latestPrefs.value.maxScrollbackLines.coerceIn(100, 5000)
         runCatching { batchedMessageLogger.flushNow() }
         val persisted = withContext(Dispatchers.IO) {
@@ -219,6 +222,11 @@ class LiveBufferStore @Inject constructor(
 
     fun onDisconnected(serverId: Long, willReconnect: Boolean, userInitiated: Boolean) =
         coordinator.onDisconnected(serverId, willReconnect, userInitiated)
+
+    fun resetForAppExit() {
+        coordinator.clearAllBuffersOnExit()
+        startupAutoConnectClaimed.set(false)
+    }
 
     fun targetBufferFor(serverId: Long): String = coordinator.activeBufferFor(serverId)
 
@@ -332,8 +340,6 @@ class LiveBufferStore @Inject constructor(
                 if (isSelf) {
                     if (coordinator.activeBufferFor(sid).isBlank()) {
                         selectBuffer(sid, event.channel, forceRoomBackfill = false)
-                    } else if (coordinator.shouldHydrateBuffer(sid, event.channel)) {
-                        hydrateBufferFromRoom(sid, event.channel)
                     }
                 }
                 if (!prefs.hideJoinMessages) {

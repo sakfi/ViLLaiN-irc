@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -384,6 +385,7 @@ class MainActivity : ComponentActivity() {
                     onTestVColorsInChat = viewModel::emitVColorsTestPreview,
                     onExitApp = {
                         viewModel.shutdownAndExit {
+                            runCatching { NotificationManagerCompat.from(this@MainActivity).cancelAll() }
                             finishAffinity()
                         }
                     },

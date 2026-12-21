@@ -420,4 +420,90 @@ class IrcConnectionServiceLifecycleTest {
             controller.destroy()
         }
     }
+
+    @Test
+    fun actionShutdown_disconnectsServers_releasesLocks_stopsSelfAndCancelsAllNotifications() {
+        val controller = Robolectric.buildService(IrcConnectionService::class.java).create()
+        val service = controller.get()
+
+        try {
+            waitUntil { service.isObservingEvents.get() }
+            Shadows.shadowOf(service.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            service.connectionManager.setSessionRunnerForTesting { _, _, _ ->
+                awaitCancellation()
+            }
+
+            val serverId = runBlocking {
+                service.connectionManager.disconnectAll()
+                service.appPreferences.setNotificationsEnabled(true)
+                service.appPreferences.setNotifyOnPrivateMessages(true)
+                service.appPreferences.setDoNotDisturb(false)
+                service.serverDao.insert(
+                    ServerEntity(
+                        name = "ExitTestNet",
+                        network = "ExitTestNet",
+                        host = "irc.exittest.invalid",
+                        port = 6697,
+                        useTls = true,
+                        nick = "Vill_User",
+                        altNick = "Vill_User_",
+                        ident = "villain",
+                        realName = "ViLLaiN",
+                    )
+                )
+            }
+
+            val connectIntent = Intent(service, IrcConnectionService::class.java).apply {
+                action = IrcConnectionService.ACTION_CONNECT
+                putExtra(IrcConnectionService.EXTRA_SERVER_ID, serverId)
+            }
+            service.onStartCommand(connectIntent, 0, 501)
+            waitUntil {
+                service.connectionManager.hasActiveClients() &&
+                    service.isConnectionWakeLockHeld() &&
+                    service.isConnectionWifiLockHeld()
+            }
+
+            service.stateTracker.updateStatus(
+                serverId = serverId,
+                status = ConnectionStatus.REGISTERED,
+                networkName = "ExitTestNet",
+                nick = "Vill_User",
+            )
+            runBlocking {
+                service.eventBus.emit(
+                    IrcEvent.PrivMsg(
+                        serverId = serverId,
+                        target = "Vill_User",
+                        senderNick = "DhakaBoy",
+                        senderHost = "dhaka@bd.net",
+                        message = "Lingering PM alert before exit",
+                    )
+                )
+            }
+
+            val nm = service.getSystemService(NotificationManager::class.java)
+            val shadowNm = Shadows.shadowOf(nm)
+            waitUntil { shadowNm.allNotifications.size >= 2 }
+
+            // Trigger explicit full shutdown
+            val shutdownIntent = Intent(service, IrcConnectionService::class.java).apply {
+                action = IrcConnectionService.ACTION_SHUTDOWN
+            }
+            val startMode = service.onStartCommand(shutdownIntent, 0, 502)
+            assertEquals(Service.START_NOT_STICKY, startMode)
+
+            waitUntil {
+                !service.connectionManager.hasActiveClients() &&
+                    !service.isConnectionWakeLockHeld() &&
+                    !service.isConnectionWifiLockHeld() &&
+                    Shadows.shadowOf(service).isStoppedBySelf &&
+                    shadowNm.allNotifications.isEmpty()
+            }
+        } finally {
+            service.connectionManager.setSessionRunnerForTesting(null)
+            runBlocking { service.connectionManager.disconnectAll() }
+            runCatching { controller.destroy() }
+        }
+    }
 }

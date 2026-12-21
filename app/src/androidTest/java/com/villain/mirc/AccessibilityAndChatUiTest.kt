@@ -37,6 +37,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -53,6 +55,8 @@ import com.villain.mirc.feature.chat.NickActionContext
 import com.villain.mirc.feature.chat.NickActionPayload
 import com.villain.mirc.feature.chat.NickActionSheet
 import com.villain.mirc.feature.chat.RightSideNicklistDrawer
+import com.villain.mirc.feature.chat.rememberRightSideNicklistDragState
+import com.villain.mirc.feature.chat.rightEdgeNicklistSwipe
 import com.villain.mirc.ui.settings.SettingSwitchRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -438,5 +442,90 @@ class AccessibilityAndChatUiTest {
             "Expected nicklist height (${boundsAfterImeClose.height}) to restore after IME closes",
             abs(boundsAfterImeClose.height.value - boundsNoIme.height.value) <= 2f,
         )
+    }
+
+    @Test
+    fun rightEdgeSwipe_opensNicklistOnChannel_dismissesOnSwipeRight_andIsDisabledOnPm() {
+        var isNicklistOpen by mutableStateOf(false)
+        var activeBuffer by mutableStateOf("#bangladesh")
+        val nicks = listOf("@Woods_", "+Alice", "Bob")
+
+        composeRule.setContent {
+            val dragState = rememberRightSideNicklistDragState()
+            val isChannel = activeBuffer.startsWith("#") || activeBuffer.startsWith("&")
+            MaterialTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("swipeable_chat_container")
+                            .rightEdgeNicklistSwipe(
+                                enabled = isChannel,
+                                isOpen = isNicklistOpen,
+                                dragState = dragState,
+                                onOpen = { isNicklistOpen = true },
+                            ),
+                    ) {
+                        ChatWorkspace(
+                            buffers = listOf(BufferTabItem(name = activeBuffer)),
+                            activeBufferName = activeBuffer,
+                            messagesByBuffer = emptyMap(),
+                            showUnreadMarker = false,
+                            onSendInput = { _, _ -> },
+                            onNickClicked = {},
+                            displaySettings = ChatDisplaySettings(
+                                showUnreadMarker = false,
+                                currentNick = "ViLLaiN",
+                                activeNicks = nicks,
+                            ),
+                            isConnected = true,
+                            selectedNetworkName = "BDCHAT",
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    RightSideNicklistDrawer(
+                        visible = isNicklistOpen,
+                        onDismiss = { isNicklistOpen = false },
+                        dragState = dragState,
+                    ) {
+                        ChannelNicklistPanel(
+                            nicks = nicks,
+                            channelName = activeBuffer,
+                            onNickClick = {},
+                            onClose = { isNicklistOpen = false },
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        assertFalse(isNicklistOpen)
+
+        // Leftward swipe starting near the right edge opens the nicklist on a channel
+        composeRule.onNodeWithTag("swipeable_chat_container").performTouchInput {
+            swipeLeft(startX = right - 24f, endX = centerX, durationMillis = 250L)
+        }
+        composeRule.waitForIdle()
+        assertTrue("Right-edge leftward swipe must open nicklist on channel", isNicklistOpen)
+        composeRule.onNodeWithTag(NICKLIST_DRAWER_PANEL_TAG).assertIsDisplayed()
+
+        // Rightward swipe on the open panel dismisses it smoothly
+        composeRule.onNodeWithTag(NICKLIST_DRAWER_PANEL_TAG).performTouchInput {
+            swipeRight(startX = left + 24f, endX = right - 8f, durationMillis = 250L)
+        }
+        composeRule.waitForIdle()
+        assertFalse("Rightward swipe on open panel must dismiss nicklist", isNicklistOpen)
+        composeRule.onAllNodesWithTag(NICKLIST_DRAWER_PANEL_TAG).assertCountEquals(0)
+
+        // On a PM buffer, right-edge swipe must NOT open the nicklist
+        composeRule.runOnIdle { activeBuffer = "DhakaBoy" }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("swipeable_chat_container").performTouchInput {
+            swipeLeft(startX = right - 24f, endX = centerX, durationMillis = 250L)
+        }
+        composeRule.waitForIdle()
+        assertFalse("Right-edge swipe must stay disabled on PM buffers", isNicklistOpen)
+        composeRule.onAllNodesWithTag(NICKLIST_DRAWER_PANEL_TAG).assertCountEquals(0)
     }
 }

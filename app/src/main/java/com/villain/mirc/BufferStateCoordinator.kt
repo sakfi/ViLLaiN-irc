@@ -81,20 +81,22 @@ internal class BufferStateCoordinator(
     }
 
     /**
-     * Returns `true` when any non-status buffer (channel or PM/query) has not yet been hydrated
-     * from Room or has an empty in-memory feed without having been explicitly cleared by the user.
+     * Returns `true` when a PM/query buffer has not yet been hydrated from Room or has an empty
+     * in-memory feed without having been explicitly cleared by the user.
+     *
+     * Channel buffers (`#`/`&`) are intentionally never hydrated from Room so quitting, parting,
+     * exiting, or rejoining a channel always starts with a fresh buffer while live in-memory
+     * channel messages persist across backgrounding and notification taps during an active session.
      */
     fun shouldHydrateBuffer(serverId: Long, bufferName: String): Boolean {
-        if (bufferName.isBlank()) return false
+        if (!BufferKey.isPm(bufferName)) return false
         val key = BufferKey.of(serverId, bufferName)
         if (key in clearedAtMillis) return false
         return key !in hydratedBuffers || messagesFor(serverId, bufferName).isEmpty()
     }
 
-    fun shouldHydratePm(serverId: Long, bufferName: String): Boolean {
-        if (!BufferKey.isPm(bufferName)) return false
-        return shouldHydrateBuffer(serverId, bufferName)
-    }
+    fun shouldHydratePm(serverId: Long, bufferName: String): Boolean =
+        shouldHydrateBuffer(serverId, bufferName)
 
     fun resolveCanonicalName(serverId: Long, name: String): String {
         val trimmed = name.trim()
@@ -278,8 +280,8 @@ internal class BufferStateCoordinator(
 
     /**
      * Merges persisted Room messages (returned newest-first from DAO) with live in-memory messages
-     * for any buffer (channel or PM/query), deduplicating overlapping entries and preserving
-     * chronological order without overwriting live lines.
+     * for PM/query buffers only, deduplicating overlapping entries and preserving chronological
+     * order without overwriting live lines. Channel and status buffers never backfill from Room.
      */
     fun mergePersistedHistory(
         serverId: Long,
@@ -288,6 +290,7 @@ internal class BufferStateCoordinator(
         maxLines: Int = 500,
     ) {
         val canonical = resolveCanonicalName(serverId, bufferName)
+        if (!BufferKey.isPm(canonical)) return
         val normKey = BufferKey.normalize(canonical)
         val bufKey = BufferKey(serverId, normKey)
         hydratedBuffers.add(bufKey)
@@ -564,6 +567,10 @@ internal class BufferStateCoordinator(
         hydratedBuffers.remove(bufKey)
         clearedAtMillis.remove(bufKey)
         _unreadCounts.update { it - bufKey }
+        _messagesByServerAndBuffer.update { outer ->
+            val serverMap = outer[serverId].orEmpty()
+            if (normKey in serverMap) outer + (serverId to (serverMap - normKey)) else outer
+        }
         val remaining = _buffersByServer.value[serverId].orEmpty()
             .filterNot { it.name.equals(name, ignoreCase = true) }
         _buffersByServer.update { it + (serverId to remaining) }
@@ -632,17 +639,40 @@ internal class BufferStateCoordinator(
         val removedChannels = currentList.filter { BufferKey.isChannel(it.name) }
         val remaining = currentList.filterNot { BufferKey.isChannel(it.name) }
         _buffersByServer.update { it + (serverId to remaining) }
-        if (removedChannels.isNotEmpty()) {
-            val keysToRemove = removedChannels.map { BufferKey.of(serverId, it.name) }.toSet()
+        val channelKeysFromMessages = _messagesByServerAndBuffer.value[serverId].orEmpty()
+            .keys
+            .filter { BufferKey.isChannel(it) }
+            .toSet()
+        val removedChannelKeys = removedChannels.map { BufferKey.normalize(it.name) }.toSet() + channelKeysFromMessages
+        if (removedChannelKeys.isNotEmpty()) {
+            val keysToRemove = removedChannelKeys.map { BufferKey(serverId, it) }.toSet()
             hydratedBuffers.removeAll(keysToRemove)
             keysToRemove.forEach { clearedAtMillis.remove(it) }
             _unreadCounts.update { it - keysToRemove }
+            _messagesByServerAndBuffer.update { outer ->
+                val serverMap = outer[serverId].orEmpty()
+                outer + (serverId to (serverMap - removedChannelKeys))
+            }
         }
         val active = _activeBufferByServer.value[serverId].orEmpty()
         if (BufferKey.isChannel(active)) {
             val next = remaining.firstOrNull()?.name ?: BufferKey.STATUS_BUFFER
             _activeBufferByServer.update { it + (serverId to next) }
         }
+    }
+
+    /**
+     * Clears all live in-memory tabs, active selections, unread counts, and message buffers
+     * across all servers when the user explicitly exits the app. Persisted PM logs in Room remain
+     * intact and will reload when a PM buffer is reopened on a future launch.
+     */
+    fun clearAllBuffersOnExit() {
+        hydratedBuffers.clear()
+        clearedAtMillis.clear()
+        _buffersByServer.value = emptyMap()
+        _activeBufferByServer.value = emptyMap()
+        _messagesByServerAndBuffer.value = emptyMap()
+        _unreadCounts.value = emptyMap()
     }
 
     /**

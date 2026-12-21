@@ -19,6 +19,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.villain.mirc.MainActivity
 import com.villain.mirc.R
@@ -221,6 +222,23 @@ class IrcConnectionService : Service() {
                     }
                 }
             }
+            ACTION_SHUTDOWN -> {
+                isStopping.set(true)
+                isObservingEvents.set(false)
+                serviceScope.launch {
+                    val quitMsg = latestPrefs.quitMessage.ifBlank { UserPreferencesSnapshot.DEFAULT_QUIT_MESSAGE }
+                    withTimeoutOrNull(DESTROY_DISCONNECT_TIMEOUT_MS.milliseconds) {
+                        runCatching { connectionManager.disconnectAll(quitMsg) }
+                    }
+                    runCatching { batchedMessageLogger.flushNow() }
+                    unregisterNetworkCallback()
+                    releaseAllConnectionLocks()
+                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    runCatching { NotificationManagerCompat.from(this@IrcConnectionService).cancelAll() }
+                    stopSelf()
+                }
+                return START_NOT_STICKY
+            }
         }
         return if (latestPrefs.keepConnectionAlive) START_STICKY else START_NOT_STICKY
     }
@@ -234,7 +252,7 @@ class IrcConnectionService : Service() {
         releaseAllConnectionLocks()
         defenseCoordinator.stop()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-        runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
+        runCatching { NotificationManagerCompat.from(this).cancelAll() }
         val quitMsg = latestPrefs.quitMessage.ifBlank { UserPreferencesSnapshot.DEFAULT_QUIT_MESSAGE }
         // Send QUIT / disconnectAll cleanly while sockets are still active, with a brief bounded timeout
         // before cancelling serviceScope. Do NOT stop @ApplicationScope singletons (dccTransferManager,
@@ -417,6 +435,7 @@ class IrcConnectionService : Service() {
     }
 
     private fun maybePostAlertNotification(event: IrcEvent.PrivMsg, prefs: UserPreferencesSnapshot) {
+        if (isStopping.get()) return
         if (!prefs.notificationsEnabled || prefs.doNotDisturb) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -727,6 +746,7 @@ class IrcConnectionService : Service() {
         const val ACTION_CONNECT = "com.villain.mirc.action.CONNECT"
         const val ACTION_DISCONNECT = "com.villain.mirc.action.DISCONNECT"
         const val ACTION_RECONNECT_ALL = "com.villain.mirc.action.RECONNECT_ALL"
+        const val ACTION_SHUTDOWN = "com.villain.mirc.action.SHUTDOWN"
         const val ACTION_OPEN_BUFFER = "com.villain.mirc.action.OPEN_BUFFER"
         const val EXTRA_SERVER_ID = "extra_server_id"
         const val EXTRA_TARGET_BUFFER = "extra_target_buffer"
@@ -748,12 +768,11 @@ class IrcConnectionService : Service() {
         }
 
         fun stopNow(context: Context) {
-            runCatching {
-                context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
-            }
+            runCatching { NotificationManagerCompat.from(context).cancelAll() }
             runCatching {
                 context.stopService(Intent(context, IrcConnectionService::class.java))
             }
+            runCatching { NotificationManagerCompat.from(context).cancelAll() }
         }
     }
 }

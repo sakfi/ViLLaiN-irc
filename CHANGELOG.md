@@ -2,6 +2,18 @@
 
 All notable changes to **ViLLaiN Irc Android** are documented in this file.
 
+## [v1.3.3] - 2026-12-21
+
+### Added
+- **Right-Edge Swipe-to-Open Nicklist Gesture (`ChannelNicklistPanel.kt`, `VillainShellScreen.kt`):** Added `RightSideNicklistDragState` and `rightEdgeNicklistSwipe` (72dp right-edge zone clearing Android's system back gesture strip) on `ChannelNicklistPanel` for finger-tracked swipe-to-open on active `#`/`&` channels and swipe-right-to-dismiss, keeping the top-bar button intact.
+
+### Fixed
+- **Fresh Channel Logs on Quit/Rejoin (PM History Preserved):** Channels (`#`/`&`) now open fresh without re-hydrating old Room history after an explicit quit/part/rejoin while live in-memory messages remain intact during active sessions; PM buffers continue hydrating prior conversation logs from Room across quits and restarts.
+- **Auto-Close Nicklist on PM Open:** Selecting a nick and opening a PM from the right-side nicklist panel now automatically dismisses the panel so you land directly in the PM window.
+- **Full Shutdown on Exit:** Added `ACTION_SHUTDOWN` (`START_NOT_STICKY`) handling in `IrcConnectionService`, guarded alert notifications during shutdown, released all wake/Wi-Fi locks, flushed/stopped `BatchedMessageLogger`, reset `LiveBufferStore`, cancelled all notifications (`NotificationManagerCompat.from(context).cancelAll()`), and closed all activities via `finishAffinity()`.
+
+---
+
 ## [v1.3.2] - 2026-12-14
 
 ### Fixed

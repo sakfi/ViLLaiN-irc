@@ -2,6 +2,7 @@ package com.villain.mirc.state
 
 import android.content.Context
 import android.net.Uri
+import androidx.core.app.NotificationManagerCompat
 import com.villain.mirc.BufferKey
 import com.villain.mirc.MainViewModel
 import com.villain.mirc.core.formatting.VColorsEngine
@@ -45,6 +46,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,6 +81,7 @@ class ChatBufferStateHolder(
     private val mslScriptEngine: MslScriptEngine,
 ) {
     private var searchLogsJob: Job? = null
+    private var nicklistAutoCloseJob: Job? = null
 
     val runtimeStates: StateFlow<Map<Long, ServerRuntimeState>> = ircStateTracker.servers
 
@@ -145,18 +149,44 @@ class ChatBufferStateHolder(
 
     fun start() {
         liveBufferStore.start()
+        if (nicklistAutoCloseJob?.isActive != true) {
+            nicklistAutoCloseJob = scope.launch {
+                combine(
+                    liveBufferStore.selectedServerId,
+                    liveBufferStore.activeBufferByServer,
+                ) { srvId, activeMap ->
+                    activeMap[srvId].orEmpty()
+                }
+                    .distinctUntilChanged()
+                    .drop(1)
+                    .collect { nextBuffer ->
+                        if (!BufferKey.isChannel(nextBuffer) && _isNicklistOpen.value) {
+                            _isNicklistOpen.value = false
+                        }
+                    }
+            }
+        }
     }
 
     fun selectServer(serverId: Long) {
         liveBufferStore.selectServer(serverId)
+        if (!BufferKey.isChannel(liveBufferStore.activeBufferFor(serverId))) {
+            _isNicklistOpen.value = false
+        }
     }
 
     fun selectBuffer(name: String, serverId: Long = activeServerId()) {
-        liveBufferStore.selectBuffer(serverId, name, forceRoomBackfill = true)
+        val canonical = liveBufferStore.selectBuffer(serverId, name, forceRoomBackfill = true)
+        if (!BufferKey.isChannel(canonical)) {
+            _isNicklistOpen.value = false
+        }
     }
 
     fun openBufferFromNotification(serverId: Long, targetBuffer: String) {
         liveBufferStore.openBufferFromNotification(serverId, targetBuffer)
+        if (!BufferKey.isChannel(targetBuffer.trim())) {
+            _isNicklistOpen.value = false
+        }
     }
 
     fun hydrateActiveBufferIfNeeded() {
@@ -192,7 +222,7 @@ class ChatBufferStateHolder(
     }
 
     fun disconnectServer(serverId: Long) {
-        liveBufferStore.closeQueryBuffers(serverId)
+        liveBufferStore.onDisconnected(serverId, willReconnect = false, userInitiated = true)
         IrcConnectionService.startDisconnect(appContext, serverId)
     }
 
@@ -209,6 +239,7 @@ class ChatBufferStateHolder(
     }
 
     fun shutdownAndExit(onReadyToExit: () -> Unit) {
+        _isNicklistOpen.value = false
         scope.launch {
             withContext(Dispatchers.IO) {
                 val quitMsg = preferencesFlow.value.quitMessage.ifBlank {
@@ -219,8 +250,11 @@ class ChatBufferStateHolder(
                         ircConnectionManager.disconnectAll(quitMsg)
                     }
                 }
+                runCatching { batchedMessageLogger.flushNow() }
                 runCatching { batchedMessageLogger.stop() }
+                liveBufferStore.resetForAppExit()
                 IrcConnectionService.stopNow(appContext)
+                runCatching { NotificationManagerCompat.from(appContext).cancelAll() }
             }
             onReadyToExit()
         }
@@ -338,7 +372,7 @@ class ChatBufferStateHolder(
                     }
                     "quit" -> {
                         val reason = rest.ifBlank { prefs.quitMessage }
-                        liveBufferStore.closeQueryBuffers(serverId)
+                        liveBufferStore.onDisconnected(serverId, willReconnect = false, userInitiated = true)
                         ircConnectionManager.disconnect(serverId, reason)
                     }
                     "away" -> {
@@ -617,11 +651,16 @@ class ChatBufferStateHolder(
         val param = payload.param
         val defaultUserHost = ial?.identAtHost?.ifBlank { null } ?: "*@${ial?.host?.ifBlank { cleanNick } ?: cleanNick}"
 
+        if (payload.action == NickAction.QUERY) {
+            _isNicklistOpen.value = false
+        }
+
         scope.launch {
             when (payload.action) {
                 NickAction.WHOIS -> ircConnectionManager.sendRaw(serverId, IrcCommandBuilder.whois(cleanNick))
                 NickAction.WHOWAS -> ircConnectionManager.sendRaw(serverId, IrcCommandBuilder.whowas(cleanNick))
                 NickAction.QUERY -> {
+                    _isNicklistOpen.value = false
                     liveBufferStore.ensureBuffer(serverId, cleanNick)
                     selectBuffer(cleanNick, serverId)
                 }
