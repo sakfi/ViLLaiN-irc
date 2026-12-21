@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/villain-irc-logo.png" alt="ViLLaiN Irc Logo" width="250" />
+<img src="docs/assets/villain-irc-logo.gif" alt="ViLLaiN Irc Logo" width="250" />
 
 # ViLLaiN Irc Android
 
